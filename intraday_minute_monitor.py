@@ -7,7 +7,7 @@
   2) MA55 多周期实盘实时推演（自动按昨收消除复权价差），60m/15m 节点破位或共振立即推送。
   3) 彻底解决「趋势结束 vs 正T低吸」冲突，并支持左/右侧分层：
        - 多头持有态：正常发【正T低吸】/【反T高抛】；
-       - 防守/空仓态：屏蔽普通【正T低吸】，仅允许在深跌企稳时发【逆势B反试探·轻仓】（严格限 ≤5% 仓位 + 硬止损）。
+       - 防守态不发逆势买入；B 反早盘水下仅模拟观察。日内下破前十日低点立即锁定，放量升级。
   4) 每一次做T / 买入 / 卖出 / 破位风控推送，全部强制附带具体仓位建议（读取本地 config.py 的 POSITION_WEIGHTS）。
   5) 3 个高价值固定盘中节点：09:25 开盘策略、11:30 午间复盘、14:40 尾盘隔夜风控评估。
   6) 日内状态文件持久化（intraday_state_YYYY-MM-DD.json）：重启无损恢复 RISK_BLOCK、冷却、已发送标记与雷达去重游标。
@@ -40,6 +40,7 @@ from market_radars import (
     fetch_nga_author_updates,
     load_etf_20d_avg_amount_yi,
 )
+from rebound import BAR_ENDS, current_baseline, live_event, live_levels
 from sentiment_pool import fetch_market_sentiment
 from trend_model_lab import classify_four_states, get_core_trend_snapshot
 
@@ -61,10 +62,7 @@ DEFAULT_POS_WEIGHTS = {
 _ts_history: dict[str, deque] = {}
 
 BAR60_CLOSE_HM = {1030, 1130, 1400, 1500}
-BAR15_CLOSE_HM = {
-    945, 1000, 1015, 1030, 1045, 1100, 1115, 1130,
-    1315, 1330, 1345, 1400, 1415, 1430, 1445, 1500,
-}
+BAR15_CLOSE_HM = set(BAR_ENDS)
 
 
 def get_pos_weights() -> dict[str, float]:
@@ -290,6 +288,77 @@ def push_with_cooldown(daily_state: dict, key: str, title: str, content: str, co
     return False
 
 
+def blocked(state: dict, code: str) -> bool:
+    return state['holding_state'].get(code) == 'RISK_BLOCK' or code in state.get('structure_locks', {})
+
+
+def quote_tick(q: dict, now: datetime) -> datetime | None:
+    if q.get('quote_date') != now.strftime('%Y%m%d') or q.get('open', 0) <= 0:
+        return None
+    stamp = q.get('quote_time', '')
+    if len(stamp) != 6 or not stamp.isdigit():
+        return None
+    try:
+        tick = now.replace(hour=int(stamp[:2]), minute=int(stamp[2:4]), second=int(stamp[4:]), microsecond=0)
+    except ValueError:
+        return None
+    if not 0 <= (now - tick).total_seconds() <= 90:
+        return None
+    hm = tick.hour * 100 + tick.minute
+    return tick if 930 <= hm <= 1130 or 1300 <= hm <= 1500 else None
+
+
+def lock_structure(state: dict, code: str, base: dict, q: dict, *, opening: bool = False) -> None:
+    if not current_baseline(base, state['date']):
+        return
+    lo, _ = live_levels(base, q)
+    locks = state.setdefault('structure_locks', {})
+    if code in locks:
+        return
+    if base['structure']['broken']:
+        reason = '昨日收盘破位'
+    elif 0 < q['open'] < lo:
+        reason = '开盘下破前10日低点'
+    elif not opening and (q['price'] < lo or 0 < q['low'] < lo):
+        reason = '日内跌破前10日低点'
+    else:
+        return
+    locks[code] = reason
+    save_daily_state(state)
+
+
+def check_structure(state: dict, h: dict, base: dict, q: dict, tick: datetime, can_observe: bool) -> None:
+    """先锁风险再尝试推送。结构锁与固定跌幅风控独立，当天重启不解除。"""
+    code = h['tx_code']
+    if not current_baseline(base, state['date']):
+        return
+    hm = tick.hour * 100 + tick.minute
+    lo, _ = live_levels(base, q)
+    lock_structure(state, code, base, q)
+    locks = state['structure_locks']
+    # 原有跌幅止损走独立的高优先级通道，不重复报试探信号。
+    if q['pct'] <= h['stop_pct'] or state['holding_state'].get(code) == 'RISK_BLOCK':
+        return
+    event, note = live_event(base, q, hm, blocked(state, code))
+    if code in locks and not event:
+        event, note = 'BREAK', f'{locks[code]}，当前参考下沿 {lo:.3f}'
+    if not event:
+        return
+    if event == 'DIP' and (not can_observe or not q['vwap_valid'] or q['vol_hand'] <= 0
+                           or q['low'] <= q['prev_close'] * (1 + h['stop_pct'] / 100)):
+        return
+    labels = {'BREAK': '结构破位预警', 'BREAK_VOLUME': '结构破位·放量升级',
+              'UP': '区间上破待确认', 'UP_VOLUME': '区间上破·放量候选', 'DIP': 'B反水下正T·模拟观察'}
+    key = f'structure_{code}_{event}'
+    if key in state['last_alert'] or key + '_VOLUME' in state['last_alert']:
+        return
+    if code in locks:
+        note += '。当日暂停低吸及同标的新开仓提醒；不自动卖出。'
+    if push_wechat(f"【{labels[event]}】{h['name']} {q['pct']:+.2f}%", f"{tick:%H:%M} 现价 {q['price']:.3f}｜{note}"):
+        mark_alert_sent(state, key)
+        log_signal('STRUCTURE_' + event, code, h['name'], q['price'], q['vwap'], q['pct'], note)
+
+
 def fetch_a_quotes(tx_codes: list[str]) -> dict[str, dict]:
     uniq = list(dict.fromkeys(tx_codes))
     if not uniq:
@@ -323,6 +392,8 @@ def fetch_a_quotes(tx_codes: list[str]) -> dict[str, dict]:
             "high": high_p,
             "low": low_p,
             "quote_date": quote_dt,
+            "quote_time": str(parts[30] or "")[8:14],
+            "vol_hand": vol_hand,
             "vwap": vwap if vwap_valid else price,
             "vwap_valid": vwap_valid,
             "amt_yi": amt_wan / 10000.0,
@@ -528,6 +599,28 @@ def run_monitor_loop() -> None:
             time.sleep(15)
             continue
 
+        # 风控先于开盘报告、趋势共振及候选买点；不使用隔夜旧行情触发当日信号。
+        quotes = {code: q for code, q in quotes.items() if q['quote_date'] == today_ymd}
+        if hm >= 930:
+            sampled_at = datetime.now(BJ_TZ)
+            for h in HOLDINGS:
+                code = h['tx_code']
+                q = quotes.get(code)
+                if not q:
+                    continue
+                if q['pct'] <= h['stop_pct']:
+                    if daily_state['holding_state'].get(code) != 'RISK_BLOCK':
+                        daily_state['holding_state'][code] = 'RISK_BLOCK'
+                        save_daily_state(daily_state)
+                    continue  # 固定跌幅告警优先，不因分时量缺失而吞掉
+                tick = quote_tick(q, sampled_at)
+                if tick is None:
+                    quotes.pop(code)
+                    continue
+                check_structure(daily_state, h, trend_baselines.get(code, {}), q, tick,
+                                pos_weights.get(code, 0) > 0 and cash_pct > 0
+                                and sampled_at.hour == 9 and sampled_at.minute < 45)
+
         # 固定节点 1：09:25 ~ 09:35 竞价落定 & 开盘策略（仅推送成功才标 opening_sent）
         ready_holds = sum(1 for h in HOLDINGS if quotes.get(h["tx_code"], {}).get("open", 0) > 0)
         if 925 <= hm <= 935 and (not daily_state.get("opening_sent")) and ready_holds >= max(1, len(HOLDINGS) - 1):
@@ -558,11 +651,27 @@ def run_monitor_loop() -> None:
 
                 cut_half = max(3.0, round(pw / 2.0))
                 cut_third = max(3.0, round(pw / 3.0))
-                if not allow_pos_t and t_state != "未知":
+                fresh = current_baseline(b, today_str)
+                lo = 0.0
+                if fresh:
+                    lo, hi = live_levels(b, q)
+                    ma_note += f"｜{b['structure']['phase']}｜前10日区间 {lo:.3f}～{hi:.3f}"
+                    lock_structure(daily_state, code, b, q, opening=True)
+                if blocked(daily_state, code) or gap <= h['stop_pct']:
+                    reason = daily_state.get('structure_locks', {}).get(code, '当日跌幅风控')
+                    if gap <= h['stop_pct'] and daily_state['holding_state'].get(code) != 'RISK_BLOCK':
+                        daily_state['holding_state'][code] = 'RISK_BLOCK'
+                        save_daily_state(daily_state)
+                    adv = f'{reason}，暂停低吸，核对可卖仓位'
+                elif not fresh:
+                    adv = '基线时效不足，暂停低吸判断'
+                elif b['structure']['rebound']:
+                    adv = 'B反未确认反转，早盘水下仅作模拟观察，不作补仓依据'
+                elif not allow_pos_t:
                     if gap >= h["rev_t_gap"]:
                         adv = f"**{t_state} + 高开 -> 借冲高反T减仓 {cut_third:.0f}%~{cut_half:.0f}%（已屏蔽常规正T）**"
                     else:
-                        adv = f"**{t_state} -> 防守观望，反抽减仓 {cut_third:.0f}%；若博B反严格 ≤5% 且设硬止损**"
+                        adv = f"**{t_state} -> 防守观察，暂停普通正T**"
                 else:
                     if gap >= h["rev_t_gap"]:
                         adv = f"**高开较多 -> 冲高反T先卖 {cut_third:.0f}% 再低接**"
@@ -584,7 +693,7 @@ def run_monitor_loop() -> None:
                     code, tag, q = w["tx_code"], w.get("tag", ""), quotes.get(w["tx_code"])
                     tier_lbl = w.get("tier_label", tag)
                     pos_s = w.get("suggested_pos", "建议首仓≤10%")
-                    state = evaluate_watch_gate(w, q)
+                    state = 'WATCH_ONLY' if blocked(daily_state, code) else evaluate_watch_gate(w, q)
                     daily_state["watch_state"][code] = "WATCH_ONLY" if state == "PENDING" else state
                     if not q or q["open"] <= 0:
                         lines.append(f"- **{w['name']}**（{tier_lbl}）：未开盘｜判定：**WATCH_ONLY**")
@@ -698,7 +807,7 @@ def run_monitor_loop() -> None:
                         cooldown=3600,
                     ):
                         log_signal("MA55_BREAK", code, b["name"], q["price"], q["vwap"], q["pct"], reason)
-                elif prev_d != "HOLD" and new_d == "HOLD":
+                elif prev_d != "HOLD" and new_d == "HOLD" and not blocked(daily_state, code):
                     add_txt = f"当前 {pw:.0f}% 仓可恢复持股/5%~8%滚动做T" if pw > 0 else "可按波段计划观察"
                     if push_with_cooldown(
                         daily_state, f"ma55_res_{code}",
@@ -725,8 +834,9 @@ def run_monitor_loop() -> None:
                     continue
                 st = live_trend_state.get(code) or wl_trend_map.get(code) or {}
                 pw = pos_weights.get(code, 0.0)
+                risk_tag = '｜当日风控锁定' if blocked(daily_state, code) else ''
                 h_lines.append(
-                    f"- **{h['name']}**（{pw:.0f}%仓）：{q['price']:.3f}（{q['pct']:+.2f}%）｜均价偏离 {q['vwap_dev']:+.2f}%｜MA55：`{st.get('state', '未知')}`"
+                    f"- **{h['name']}**（{pw:.0f}%仓）：{q['price']:.3f}（{q['pct']:+.2f}%）｜均价偏离 {q['vwap_dev']:+.2f}%｜MA55：`{st.get('state', '未知')}`{risk_tag}"
                 )
             body = "\n".join([
                 f"**国家队宽基雷达**：{nt_radar['summary']}",
@@ -749,8 +859,8 @@ def run_monitor_loop() -> None:
                 st = live_trend_state.get(code) or wl_trend_map.get(code) or {}
                 pw = pos_weights.get(code, 0.0)
                 t_state = st.get("state", "未知")
-                risk_tag = "【今日已触发风控锁定】" if daily_state["holding_state"].get(code) == "RISK_BLOCK" else ""
-                adv = (
+                risk_tag = "【今日已触发风控锁定】" if blocked(daily_state, code) else ""
+                adv = '风控锁定，暂停低吸并核对风险' if risk_tag else (
                     f"防守减仓 {max(5.0, round(pw/3.0)):.0f}%"
                     if (not st.get("allow_pos_t", False) and q["pct"] < 0)
                     else "按现仓持有/收盘等日线确认"
@@ -798,7 +908,8 @@ def run_monitor_loop() -> None:
             pw = pos_weights.get(code, 0.0)
             st = live_trend_state.get(code) or wl_trend_map.get(code) or {}
             t_state = st.get("state", "未知")
-            allow_pos_t = bool(st.get("allow_pos_t", True))
+            allow_pos_t = (bool(st.get('allow_pos_t')) and not blocked(daily_state, code)
+                           and current_baseline(trend_baselines.get(code, {}), today_str))
 
             if q["pct"] <= h["stop_pct"]:
                 daily_state["holding_state"][code] = "RISK_BLOCK"
@@ -831,32 +942,15 @@ def run_monitor_loop() -> None:
                 ):
                     log_signal("REV_T_SELL", code, name, q["price"], q["vwap"], q["pct"], f"VWAP{q['vwap_dev']:+.2f}%|卖{sell_pct:.0f}%")
 
-            elif q["vwap_dev"] <= h["pos_t_vwap"] and q["pct"] <= -1.5:
-                if allow_pos_t:
-                    buy_pct = min(8.0, max(5.0, round(pw / 4.0)))
-                    if push_with_cooldown(
-                        daily_state, f"hold_{code}_pos_t",
-                        f"【正T低吸·买{buy_pct:.0f}%】{name} {q['pct']:+.2f}%",
-                        f"现价 **{q['price']:.3f}**（当前 {pw:.0f}% 仓｜MA55：`{t_state}`），低于均价 {q['vwap']:.3f} 达 **{q['vwap_dev']:+.2f}%**。\n"
-                        f"**仓位建议**：趋势多头支持正T，建议低吸 **{buy_pct:.0f}%** 总资金，反抽均价附近兑现。{sent_note}",
-                    ):
-                        log_signal("POS_T_BUY", code, name, q["price"], q["vwap"], q["pct"], f"VWAP{q['vwap_dev']:+.2f}%|买{buy_pct:.0f}%")
-                elif q["pct"] <= -2.2 and q["price"] > q["low"] * 1.003:
-                    # 趋势结束/防守态下的两级隔离：不发普通正T，只发严格限仓的逆势B反试探
-                    probe_pct = min(5.0, max(3.0, round(cash_pct / 4.0))) if cash_pct >= 3 else 0.0
-                    pos_line = (
-                        f"严格轻仓试探 **≤ {probe_pct:.0f}%** 总资金（仅限日内T+0，反抽均价 {q['vwap']:.3f} 即走；跌破日低 {q['low']:.3f} 或 {h['stop_pct']}% 立刻硬止损，绝不变补仓）"
-                        if probe_pct > 0
-                        else "当前可用现金不足，仅观望不加仓"
-                    )
-                    if push_with_cooldown(
-                        daily_state, f"hold_{code}_rebound_probe",
-                        f"【逆势B反试探·限≤5%】{name} {q['pct']:+.2f}%",
-                        f"现价 **{q['price']:.3f}**（当前 {pw:.0f}% 仓｜MA55：`{t_state}`，常规正T已屏蔽）。\n"
-                        f"**仓位建议**：{pos_line}。{sent_note}",
-                        cooldown=1800,
-                    ):
-                        log_signal("REBOUND_PROBE", code, name, q["price"], q["vwap"], q["pct"], f"{t_state}|限{probe_pct:.0f}%")
+            elif allow_pos_t and q["vwap_dev"] <= h["pos_t_vwap"] and q["pct"] <= -1.5:
+                buy_pct = min(8.0, max(5.0, round(pw / 4.0)))
+                if push_with_cooldown(
+                    daily_state, f"hold_{code}_pos_t",
+                    f"【正T低吸·买{buy_pct:.0f}%】{name} {q['pct']:+.2f}%",
+                    f"现价 **{q['price']:.3f}**（当前 {pw:.0f}% 仓｜MA55：`{t_state}`），低于均价 {q['vwap']:.3f} 达 **{q['vwap_dev']:+.2f}%**。\n"
+                    f"**仓位建议**：趋势多头支持正T，建议低吸 **{buy_pct:.0f}%** 总资金，反抽均价附近兑现。{sent_note}",
+                ):
+                    log_signal("POS_T_BUY", code, name, q["price"], q["vwap"], q["pct"], f"VWAP{q['vwap_dev']:+.2f}%|买{buy_pct:.0f}%")
 
         # 实盘观察池分类买点监控（仅在观察池未过期时执行，必带仓位建议）
         if wl_fresh and hm <= 1445:
@@ -866,6 +960,8 @@ def run_monitor_loop() -> None:
                 tier_lbl = w.get("tier_label", tag)
                 pos_s = w.get("suggested_pos", "建议首仓≤10%")
                 q = quotes.get(code)
+                if blocked(daily_state, code):
+                    continue
                 if code not in daily_state["watch_state"]:
                     st_gate = evaluate_watch_gate(w, q, sentiment)
                     if st_gate != "PENDING":

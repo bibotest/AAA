@@ -22,6 +22,8 @@ credentials.json
 *.tmp
 watchlist.json
 last_pushed_date.txt
+intraday_state_*.json
+intraday_monitor.pid
 
 # 虚拟环境与 IDE 配置
 .venv/

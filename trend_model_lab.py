@@ -30,6 +30,7 @@ import numpy as np
 import pandas as pd
 
 from config import DB_PATH
+from rebound import daily_structure, volume_profile
 
 BJ_TZ = timezone(timedelta(hours=8))
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -283,7 +284,9 @@ def get_core_trend_snapshot(conn: sqlite3.Connection, include_tails: bool = Fals
             "m15_above_ma55": m15_ok,
             "allow_pos_t": state in ("趋势持有/共振", "趋势持有(短调)"),
         }
+        rec['structure'] = daily_structure(df_d)
         if include_tails:
+            rec['volume_profile'] = volume_profile(df_d, df_15)
             rec["m60_tail_closes"] = [float(x) for x in df_60["close"].tail(60).tolist()] if not df_60.empty else []
             rec["m15_tail_closes"] = [float(x) for x in df_15["close"].tail(60).tolist()] if not df_15.empty else []
         out.append(rec)

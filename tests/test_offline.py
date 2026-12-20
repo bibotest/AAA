@@ -43,20 +43,22 @@ class OfflineTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             path = str(Path(folder) / "watchlist.json")
             with patch.object(monitor, "WATCHLIST_PATH", path):
-                self.assertEqual(monitor.load_watchlist(), ("", []))
+                self.assertEqual(monitor.load_watchlist_payload(), ("", [], {}))
                 scanner.atomic_write_json(path, {"generated_date": "2025-01-02", "items": items})
-                self.assertEqual(monitor.load_watchlist(), ("2025-01-02", items))
+                self.assertEqual(monitor.load_watchlist_payload(), ("2025-01-02", items, {}))
                 self.assertFalse(Path(path + ".tmp").exists())
 
     def test_open_gate_boundaries(self):
         gate = monitor.evaluate_watch_gate
-        for tag, lower, upper in [("Opt首板", 0, 6), ("Opt低位点火", -2, 5.5)]:
+        for tag, lower, upper in [("Opt首板", 0, 6.5), ("Opt低位点火", -2, 4.5)]:
             with self.subTest(tag=tag):
                 item = {"tag": tag}
                 self.assertEqual(gate(item, None), "PENDING")
                 self.assertEqual(gate(item, {"open": 0}), "PENDING")
                 self.assertEqual(gate(item, {"open": 10, "gap_pct": lower}), "ALLOW_BUY")
-                self.assertEqual(gate(item, {"open": 10, "gap_pct": upper}), "WATCH_ONLY")
+                self.assertEqual(gate(item, {"open": 10, "gap_pct": upper}), "ALLOW_BUY")
+                self.assertEqual(gate(item, {"open": 10, "gap_pct": upper + .01}), "WATCH_ONLY")
+                self.assertEqual(gate(item, {"open": 10, "gap_pct": lower - .01}), "WATCH_ONLY")
                 item["relay_gate"] = "WATCH_ONLY"
                 self.assertEqual(gate(item, {"open": 10, "gap_pct": 1}), "WATCH_ONLY")
 
@@ -72,6 +74,7 @@ class OfflineTest(unittest.TestCase):
                 patch.object(scanner.tickflow.TickFlow, "free") as client,
                 patch.object(scanner, "WATCHLIST_PATH", str(watch)),
                 patch.object(scanner, "LAST_DATE_PATH", str(last)),
+                patch.object(scanner, "sync_and_evaluate_core_trends", return_value=[]),
                 patch.object(scanner, "ensure_local_db_updated", return_value=True),
                 patch.object(scanner, "load_bars_from_local_db", return_value={}),
                 patch.object(scanner, "fetch_market_sentiment", return_value={"summary_line": "测试"}),
@@ -87,7 +90,7 @@ class OfflineTest(unittest.TestCase):
                 # 放宽模拟数据的覆盖门槛，单独测试正常报告的推送状态。
                 with patch.object(scanner, "MIN_SCANNED_COUNT", 0):
                     scanner.main()
-                    self.assertIn("收盘", send.call_args.args[0])
+                    self.assertIn("盘后", send.call_args.args[0])
                     self.assertEqual(last.read_text(encoding="utf-8"), "2024-12-31")
                     send.return_value = True
                     scanner.main()

@@ -229,7 +229,17 @@ def _format_trend_item(s: dict, pos_pct: float) -> str:
     gap_txt = f"距60mMA55 `{m60_gap:+.1f}%`｜距日MA55 `{d_gap:+.1f}%`"
     pos_txt = f"约{pos_pct:.0f}%仓" if pos_pct > 0 else "宽基参考"
 
-    if state == "趋势持有/共振":
+    box = s.get('structure', {})
+    if box:
+        volume = f"{box['volume_ratio']:.2f}×" if box['volume_ratio'] is not None else '未知'
+        gap_txt += f"｜{box['phase']}｜日量/此前5日均量 {volume}"
+    if not box:
+        tag, hint = '结构数据不足', '等待数据补齐，不作低吸判断'
+    elif box['broken']:
+        tag, hint = '结构破位', '收盘已破前10日低点，不等放量，暂停低吸观察'
+    elif box['rebound']:
+        tag, hint = 'B反观察', '未确认反转；次日早盘仅模拟观察，不放开常规正T'
+    elif state == "趋势持有/共振":
         tag = "多周期共振"
         hint = "顺势持有，盘中可做T（单次5%~8%）" if pos_pct > 0 else "趋势走强，可择机回踩关注"
     elif state == "趋势持有(短调)":
@@ -243,12 +253,8 @@ def _format_trend_item(s: dict, pos_pct: float) -> str:
         tag = "B反转强候选"
         hint = "观察能否放量站稳日线MA55"
     else:
-        tag = "下降趋势·B反模式"
-        cut = max(5.0, round(pos_pct / 2.0)) if pos_pct > 0 else 0
-        if pos_pct > 0:
-            hint = f"B反窗口：反抽遇60m/日MA55分批兑现{cut:.0f}%；若放量破前低或日内-5%果断止损防C杀"
-        else:
-            hint = "下降趋势B反观察（观察是否放量收复60mMA55）"
+        tag = "中期趋势偏弱"
+        hint = "反弹未确认，观察区间方向；跌破前低无需等待放量"
 
     return (
         f"- **{s['name']}**（{pos_txt}｜`{tag}`）\n"
@@ -559,7 +565,7 @@ def main() -> None:
     short_dt = latest_date[5:] if len(latest_date) >= 10 else latest_date
     if cash_day:
         headline = f"盘后V3.4｜空仓观望 ({short_dt})"
-        action_block = f"- 今日 **0 只**新开仓标的，以存量持仓 B 反节奏为主（总仓位约 **{total_pos_pct:.0f}%** / 现金约 **{cash_pct:.0f}%**）。"
+        action_block = f"- 今日 **0 只**新开仓标的，以存量持仓结构与风险观察为主（总仓位约 **{total_pos_pct:.0f}%** / 现金约 **{cash_pct:.0f}%**）。"
     else:
         headline = f"盘后V3.4｜精选{len(new_wl)}只 ({short_dt})"
         action_block = "\n\n".join(
