@@ -27,6 +27,8 @@ import time
 import traceback
 import urllib.parse
 import urllib.request
+from pathlib import Path
+from contextlib import closing
 from collections import deque
 from datetime import datetime, timedelta, timezone
 
@@ -40,7 +42,7 @@ from market_radars import (
     fetch_nga_author_updates,
     load_etf_20d_avg_amount_yi,
 )
-from rebound import BAR_ENDS, current_baseline, live_event, live_levels
+from rebound import BAR_ENDS, OPEN_DIP_PCT, VOLUME_MULTIPLE, current_baseline, live_event, live_levels
 from sentiment_pool import fetch_market_sentiment
 from trend_model_lab import classify_four_states, get_core_trend_snapshot
 
@@ -164,21 +166,22 @@ def log_signal(sig_type: str, code: str, name: str, price: float, vwap: float, p
         ])
 
 
-def load_watchlist_payload() -> tuple[str, list[dict], dict[str, dict]]:
+def read_watchlist() -> dict:
     try:
-        with open(WATCHLIST_PATH, "r", encoding="utf-8") as f:
+        with open(WATCHLIST_PATH, 'r', encoding='utf-8-sig') as f:
             data = json.load(f)
-        if isinstance(data, dict):
-            return (
-                str(data.get("generated_date", "")),
-                list(data.get("items", [])),
-                dict(data.get("holding_trend_map", {})),
-            )
         if isinstance(data, list):
-            return "", data, {}
-    except Exception:
+            return {'items': data}
+        if isinstance(data, dict) and isinstance(data.get('items'), list):
+            return data
+    except (OSError, ValueError):
         pass
-    return "", [], {}
+    return {}
+
+
+def load_watchlist_payload() -> tuple[str, list[dict], dict[str, dict]]:
+    data = read_watchlist()
+    return data.get('generated_date', ''), data.get('items', []), data.get('holding_trend_map', {})
 
 
 def is_watchlist_fresh(gen_dt: str, today_str: str) -> tuple[bool, str]:
@@ -219,14 +222,12 @@ def is_watchlist_fresh(gen_dt: str, today_str: str) -> tuple[bool, str]:
 def load_intraday_trend_baselines() -> dict[str, dict]:
     if not os.path.exists(DB_PATH):
         return {}
-    conn = sqlite3.connect(DB_PATH)
     try:
-        snaps = get_core_trend_snapshot(conn, include_tails=True)
+        with closing(sqlite3.connect(Path(DB_PATH).resolve().as_uri() + '?mode=ro', uri=True)) as conn:
+            snaps = get_core_trend_snapshot(conn, include_tails=True)
     except Exception as exc:
         print(f"[MA55基线加载跳过] {exc}", flush=True)
         return {}
-    finally:
-        conn.close()
     return {s["tx_code"]: s for s in snaps}
 
 
@@ -263,7 +264,7 @@ def push_wechat(title: str, content: str, retries: int = 2) -> bool:
             if ok:
                 return True
         except Exception as exc:
-            print(f"[推送异常 尝试{attempt+1}] {exc}", flush=True)
+            print(f"[推送异常 尝试{attempt+1}] {type(exc).__name__}", flush=True)
         if attempt < retries:
             time.sleep(3)
     return False
@@ -465,39 +466,91 @@ def describe_auction(snap: dict, final_gap: float) -> str:
     return f"{traj}【{tag}】"
 
 
-def run_monitor_loop() -> None:
-    pos_weights = get_pos_weights()
-    total_pos = sum(pos_weights.values())
-    cash_pct = max(0.0, 100.0 - total_pos)
+def premarket_context(today: str) -> tuple[str, str, dict]:
+    """只读取最近已完成交易日，绝不把复权价直接当作实时报价。"""
+    try:
+        with closing(sqlite3.connect(Path(DB_PATH).resolve().as_uri() + '?mode=ro', uri=True)) as conn:
+            index = conn.execute(
+                "SELECT trade_date,close FROM daily_bars WHERE symbol='000001.SH' AND trade_date<? "
+                "ORDER BY trade_date DESC LIMIT 55", (today,),
+            ).fetchall()
+            if not index:
+                return '', '指数数据不足', {}
+            day, last = index[0]
+            market = '指数均线数据不足'
+            if len(index) == 55:
+                ma = sum(row[1] for row in index) / 55
+                market = f"{'多头偏强' if last >= ma else '弱市防守'}｜上证 {last:.2f}，MA55 {ma:.2f}"
+            raw = dict(conn.execute(
+                "SELECT symbol,raw_close FROM minute_bars WHERE period='15m' AND bar_time=? AND raw_close>0",
+                (day + ' 15:00:00',),
+            ))
+            return day, market, raw
+    except sqlite3.Error:
+        return '', '盘前行情库不可用', {}
 
-    gen_dt, wl, wl_trend_map = load_watchlist_payload()
-    trend_baselines = load_intraday_trend_baselines()
-    etf_avg20 = load_etf_20d_avg_amount_yi(DB_PATH)
-    nga_cookie = get_nga_cookie()
 
-    hold_summary = []
+def premarket_report(today: str, baselines: dict, *, preview: bool) -> tuple[str, str]:
+    day, market, raw = premarket_context(today)
+    data = read_watchlist()
+    fresh = bool(day and day == data.get('generated_date') and any(
+        s.get('trade_date') == day and current_baseline(s, today) for s in baselines.values()))
+    title = f"{today} 盘前策略｜{'手动预览' if preview else '盯盘已启动'}"
+    sections = [f"**行情截至 {day or '未知'} 收盘** · 尚无今日竞价结论", market]
+    if fresh:
+        seal = data.get('seal_rate')
+        mood = f'封板率 {seal:.1f}%' if data.get('relay_status') in ('FRIENDLY', 'UNFRIENDLY') and isinstance(seal, (int, float)) else '情绪未知'
+        sections.append(f"上次扫描 {data.get('scanned_count', '未知')} 只｜{mood}｜恐慌雷达{'触发' if data.get('panic_active') else '未触发'}")
+    sections.append('### 固定持仓 · 结构与风险')
     for h in HOLDINGS:
-        b = trend_baselines.get(h["tx_code"]) or wl_trend_map.get(h["tx_code"]) or {}
-        pw = pos_weights.get(h["tx_code"], 0.0)
-        hold_summary.append(f"{h['name']}({pw:.0f}%｜{b.get('state', '未知')})")
+        s = baselines.get(h['tx_code'], {})
+        if not day or s.get('trade_date') != day or not current_baseline(s, today):
+            sections.append(f"**{h['name']}**｜基线缺失或过期，暂停结构判断")
+            continue
+        box = s['structure']
+        price = raw.get(s['symbol'])
+        prices = '原始收盘价缺失，暂不展示价位'
+        if price:
+            lo, hi = live_levels(s, {'prev_close': price})
+            prices = f'昨收 {price:.3f}｜10日区间 {lo:.3f}～{hi:.3f}'
+        action = '昨日破位，暂停低吸' if box['broken'] else (
+            '早盘水下仅模拟观察' if box['rebound'] else '常规正T条件满足' if s.get('allow_pos_t') else '普通正T暂停')
+        sections.append(f"**{h['name']}**｜{box['phase']}\n\n{prices}\n\n{action}｜日跌幅风控线 {h['stop_pct']:.1f}%")
+    sections.append('### 观察池 · 等待开盘准入')
+    if not fresh:
+        sections.append('清单缺失或未与昨收基线对齐，不展示旧候选。')
+    elif not data['items']:
+        sections.append('无新增候选。')
+    else:
+        for item in data['items']:
+            sections.append(f"**{item['name']}**（{item['tx_code']}）｜{item.get('tier_label', '观察')} · {item.get('tag', '')}")
+    sections += ['### 今日提醒',
+                 '09:25–09:35 核对竞价和开盘准入；11:30 午评；14:40 尾盘风险。',
+                 f'09:30–09:44：B反候选相对昨收 ≤ {OPEN_DIP_PCT:.1f}% 时，符合风控条件才发模拟观察。',
+                 f'持仓下破10日低点不等放量，暂停同标的低吸和新开仓；15分钟节点同刻量比 ≥ {VOLUME_MULTIPLE:g} 倍时升级。',
+                 '仅作监控和策略验证，不自动交易。盘前价位按上次收盘折算，以开盘后更新为准。']
+    return title, '\n\n'.join(sections)
 
-    print(
-        f"[{datetime.now(BJ_TZ).strftime('%Y-%m-%d %H:%M:%S')}] 分钟级盯盘 V3.4 已启动"
-        f"（清单 {gen_dt or '待更新'}，{len(wl)} 只 | MA55基线 {len(trend_baselines)} 只 | NGA监控={'开' if nga_cookie else '未配Cookie'}）",
-        flush=True,
-    )
-    push_wechat(
-        "PyCharm 分钟级盯盘 V3.4 已启动",
-        f"- **固定持仓与仓位**：{', '.join(hold_summary)}（总仓位约 {total_pos:.0f}% / 现金 {cash_pct:.0f}%）\n"
-        f"- **实盘观察池（{gen_dt or '待更新'}）**：{', '.join(x['name'] + '[' + x.get('tier_label', '') + ']' for x in wl) or '空仓观望'}\n"
-        f"- **雷达状态**：国家队宽基放量雷达已就绪｜财联社快报已就绪｜狼大NGA监控：{'已开启' if nga_cookie else '待在本地config.py配置NGA_COOKIE'}",
-    )
 
+def send_premarket(today: str, baselines: dict, *, preview: bool = False) -> bool:
+    if not SERVERCHAN_KEY or '填入你' in SERVERCHAN_KEY:
+        print('[盘前策略] 未配置推送通道，未发送。', flush=True)
+        return False
+    title, body = premarket_report(today, baselines, preview=preview)
+    return push_wechat(title, body, retries=0 if preview else 2)
+
+
+def run_monitor_loop() -> None:
     cur_date, lunch_cleared_date = "", ""
     daily_state: dict = {}
     auction_snap: dict = {}
     live_trend_state: dict[str, dict] = {}
     last_news_poll, last_nga_poll = 0.0, 0.0
+    premarket_attempt = 0.0
+    started = datetime.now(BJ_TZ)
+    print(f'[{started:%Y-%m-%d %H:%M:%S}] 分钟级盯盘 V3.4 已启动', flush=True)
+    if started.weekday() >= 5 or not (910 <= started.hour * 100 + started.minute < 925):
+        push_wechat('分钟级盯盘 V3.4 已启动', '监控进程已启动，结构预警与模拟观察共用微信通道。')
 
     while True:
         now = datetime.now(BJ_TZ)
@@ -512,7 +565,7 @@ def run_monitor_loop() -> None:
             total_pos = sum(pos_weights.values())
             cash_pct = max(0.0, 100.0 - total_pos)
             trend_baselines = load_intraday_trend_baselines()
-            etf_avg20 = load_etf_20d_avg_amount_yi(DB_PATH)
+            etf_avg20 = None
             nga_cookie = get_nga_cookie()
             live_trend_state = {}
             for code, b in trend_baselines.items():
@@ -525,6 +578,16 @@ def run_monitor_loop() -> None:
                     "m60_closes": list(b.get("m60_tail_closes", [])),
                     "m15_closes": list(b.get("m15_tail_closes", [])),
                 }
+
+        # 进程可能隔夜常驻，不能只在启动时发。手动预览不写入自动发送状态。
+        if now.weekday() < 5 and 910 <= hm < 925 and not daily_state.get('premarket_sent'):
+            if time.time() - premarket_attempt >= 120:
+                premarket_attempt = time.time()
+                if send_premarket(today_str, trend_baselines):
+                    daily_state['premarket_sent'] = True
+                    save_daily_state(daily_state)
+        if now.weekday() < 5 and hm >= 910 and etf_avg20 is None:
+            etf_avg20 = load_etf_20d_avg_amount_yi(DB_PATH)
 
         if 1132 <= hm <= 1259:
             if lunch_cleared_date != today_str:
@@ -1002,6 +1065,11 @@ def run_monitor_loop() -> None:
 
 
 def main() -> None:
+    if '--premarket-once' in sys.argv:
+        today = datetime.now(BJ_TZ).date().isoformat()
+        if not send_premarket(today, load_intraday_trend_baselines(), preview=True):
+            raise SystemExit(1)
+        return
     if not acquire_single_instance_lock():
         return
     try:

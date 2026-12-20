@@ -162,6 +162,53 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(live_event(self.base, q | {'vol_hand': 149}, 945, False)[0], 'UP')
         self.assertIn('B反观察', scanner._format_trend_item(self.base | {'name': '测试'}, 10))
 
+    def test_premarket_preview_uses_real_price_and_does_not_lock_monitor(self):
+        self.base['symbol'] = 'TEST.SZ'
+        wl = dict(generated_date='2026-12-18', items=[dict(name='候选', tx_code='szABC')])
+        with (
+            patch.object(monitor, 'HOLDINGS', [self.h]),
+            patch.object(monitor, 'SERVERCHAN_KEY', 'test'),
+            patch.object(monitor, 'premarket_context', return_value=('2026-12-18', '市场', {'TEST.SZ': 100})),
+            patch.object(monitor, 'read_watchlist', return_value=wl),
+            patch.object(monitor, 'datetime') as clock,
+            patch.object(monitor, 'load_intraday_trend_baselines', return_value={'szTEST': self.base}),
+            patch.object(monitor, 'acquire_single_instance_lock') as lock,
+            patch.object(monitor, 'save_daily_state') as save,
+            patch('sys.argv', ['monitor', '--premarket-once']),
+        ):
+            clock.now.return_value = self.now
+            monitor.main()
+            self.send.assert_called_once()
+            title, body = self.send.call_args.args
+            self.assertIn('手动预览', title)
+            self.assertIn('97.000～105.000', body)
+            self.assertIn('B反延续候选', body)
+            self.assertIn('候选（', body.replace('**', ''))
+            self.assertEqual(self.send.call_args.kwargs['retries'], 0)
+            save.assert_not_called()
+            lock.assert_not_called()
+            wl['generated_date'] = '2026-12-17'
+            self.assertNotIn('szABC', monitor.premarket_report('2026-12-21', {'szTEST': self.base}, preview=False)[1])
+
+    def test_scheduled_premarket_only_marks_success_and_survives_restart(self):
+        with (
+            patch.object(monitor, 'datetime') as clock,
+            patch.object(monitor, 'load_intraday_trend_baselines', return_value={}),
+            patch.object(monitor, 'load_etf_20d_avg_amount_yi', return_value={}),
+            patch.object(monitor, 'send_premarket', side_effect=[False, True]) as send,
+            patch.object(monitor.time, 'sleep', side_effect=KeyboardInterrupt),
+            patch('builtins.print'),
+        ):
+            clock.now.return_value = self.now.replace(minute=10)
+            for expected in (False, True, True):
+                with self.assertRaises(KeyboardInterrupt):
+                    monitor.run_monitor_loop()
+                saved = monitor.load_daily_state('2026-12-21')
+                self.assertEqual(saved.get('premarket_sent', False), expected)
+                self.assertFalse(saved['opening_sent'])
+            self.assertEqual(send.call_count, 2)
+            self.send.assert_not_called()
+
     def test_full_loop_lock_prevents_watchlist_and_positive_t(self):
         # 同一标的盘中曾下破，回升后分别满足观察池买点和普通正T，均应拦截。
         self.now = self.now.replace(minute=41)
