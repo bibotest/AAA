@@ -13,6 +13,7 @@ from datetime import datetime, timedelta, timezone
 
 import certifi
 from config import HOLDINGS, JOURNAL_PATH, SECTORS, SERVERCHAN_KEY, WATCHLIST_PATH
+from sentiment_pool import fetch_market_sentiment
 
 BJ_TZ = timezone(timedelta(hours=8))
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
@@ -129,6 +130,18 @@ def update_5m_momentum(code: str, pct: float, now_ts: float) -> float:
     return (pct - dq[0][1]) if (len(dq) >= 2 and (now_ts - dq[0][0]) >= 240) else 0.0
 
 
+def evaluate_watch_gate(w: dict, q: dict | None) -> str:
+    """P0 修复：统一开盘准入判定（含盘中晚启动补评，默认禁止放行）。"""
+    if w.get("relay_gate") == "WATCH_ONLY":
+        return "WATCH_ONLY"
+    if not q or q["open"] <= 0:
+        return "PENDING"
+    gap, tag = q["gap_pct"], w.get("tag", "")
+    if "首板" in tag:
+        return "ALLOW_BUY" if (0.0 <= gap < 6.0) else "WATCH_ONLY"
+    return "ALLOW_BUY" if (-2.0 <= gap < 5.5) else "WATCH_ONLY"
+
+
 def describe_auction(snap: dict, final_gap: float) -> str:
     p915, p919, p920 = snap.get("p915"), snap.get("p919"), snap.get("p920")
     if p915 is None or p920 is None:
@@ -151,8 +164,8 @@ def describe_auction(snap: dict, final_gap: float) -> str:
 
 def main() -> None:
     gen_dt, wl = load_watchlist()
-    print(f"[{datetime.now(BJ_TZ).strftime('%Y-%m-%d %H:%M:%S')}] 分钟级盯盘 V3 已启动（清单日期 {gen_dt or '待更新'}，{len(wl)} 只）", flush=True)
-    push_wechat("PyCharm 分钟级盯盘 V3 已启动", f"- **固定持仓**：{', '.join(h['name'] for h in HOLDINGS)}\n- **推荐股（{gen_dt or '待更新'}）**：{', '.join(x['name'] for x in wl) or '空仓观望'}")
+    print(f"[{datetime.now(BJ_TZ).strftime('%Y-%m-%d %H:%M:%S')}] 分钟级盯盘 V3.1 已启动（清单日期 {gen_dt or '待更新'}，{len(wl)} 只）", flush=True)
+    push_wechat("PyCharm 分钟级盯盘 V3.1 已启动", f"- **固定持仓**：{', '.join(h['name'] for h in HOLDINGS)}\n- **推荐股（{gen_dt or '待更新'}）**：{', '.join(x['name'] for x in wl) or '空仓观望'}")
 
     cur_date, lunch_cleared_date, opening_sent_date = "", "", ""
     auction_snap, holding_state, watch_state = {}, {}, {}
@@ -227,13 +240,12 @@ def main() -> None:
             lines.append("\n### 二、推荐股 09:30 准入判定")
             for w in watchlist:
                 code, tag, q = w["tx_code"], w.get("tag", ""), quotes.get(w["tx_code"])
+                state = evaluate_watch_gate(w, q)
+                watch_state[code] = "WATCH_ONLY" if state == "PENDING" else state
                 if not q or q["open"] <= 0:
-                    watch_state[code] = "WATCH_ONLY"; continue
+                    lines.append(f"- **{w['name']}**（{tag}）：未开盘｜判定：**WATCH_ONLY**")
+                    continue
                 gap, traj = q["gap_pct"], describe_auction(auction_snap.get(code, {}), q["gap_pct"])
-                if "首板" in tag:
-                    watch_state[code] = "ALLOW_BUY" if (0.0 <= gap < 6.0) else "WATCH_ONLY"
-                else:
-                    watch_state[code] = "ALLOW_BUY" if (-2.0 <= gap < 5.5) else "WATCH_ONLY"
                 lines.append(f"- **{w['name']}**（{tag}）：开盘 {q['open']:.2f}（{gap:+.2f}%）｜{traj}\n  判定：**{watch_state[code]}**")
 
             sec_rank = sorted([(quotes[sc]["gap_pct"], nm) for sc, nm in SECTORS if sc in quotes and quotes[sc]["open"] > 0], reverse=True)
@@ -244,6 +256,10 @@ def main() -> None:
 
         if hm < 930:
             time.sleep(10); continue
+
+        # 每 3 分钟自动缓存刷新一次东财全市场短线情绪体温
+        sentiment = fetch_market_sentiment(today_str, cache_ttl=180)
+        sent_note = f"\n\n> 短线情绪：{sentiment['summary_line']}" if sentiment.get("available") else ""
 
         now_ts = time.time()
         delta5_map = {code: update_5m_momentum(code, q["pct"], now_ts) for code, q in quotes.items()}
@@ -258,7 +274,7 @@ def main() -> None:
                 hot_moves.append((d5, nm, sq["pct"]))
         if hot_moves and can_alert("sector_pulse", 1200):
             sec_status.sort(reverse=True); hot_moves.sort(reverse=True)
-            push_wechat(f"【板块脉冲】{hot_moves[0][1]} {hot_moves[0][2]:+.2f}%", f"5分钟急拉：{'；'.join(f'**{n}**({d:+.2f}%)' for d, n, _ in hot_moves[:3])}\n\n领涨：{'、'.join(f'{n}({p:+.2f}%)' for p, _, n in sec_status[:3])}")
+            push_wechat(f"【板块脉冲】{hot_moves[0][1]} {hot_moves[0][2]:+.2f}%", f"5分钟急拉：{'；'.join(f'**{n}**({d:+.2f}%)' for d, n, _ in hot_moves[:3])}\n\n领涨：{'、'.join(f'{n}({p:+.2f}%)' for p, _, n in sec_status[:3])}{sent_note}")
 
         for h in HOLDINGS:
             code, name, q = h["tx_code"], h["name"], quotes.get(h["tx_code"])
@@ -267,31 +283,39 @@ def main() -> None:
                 holding_state[code] = "RISK_BLOCK"
                 if can_alert(f"hold_{code}_stop"):
                     log_signal("RISK_STOP", code, name, q["price"], q["vwap"], q["pct"], f"跌破{h['stop_pct']}%")
-                    push_wechat(f"【持仓风控】{name} {q['pct']:+.2f}%", f"现价 **{q['price']:.3f}**，已锁定当日 **RISK_BLOCK**（暂停普通做T低吸提醒）。")
+                    push_wechat(f"【持仓风控】{name} {q['pct']:+.2f}%", f"现价 **{q['price']:.3f}**，已锁定当日 **RISK_BLOCK**（暂停普通做T低吸提醒）。{sent_note}")
                 continue
             if holding_state.get(code) == "RISK_BLOCK" or not q["vwap_valid"]: continue
             if q["vwap_dev"] >= h["rev_t_vwap"] and q["pct"] >= 2.0 and can_alert(f"hold_{code}_rev_t"):
+                weak_hint = "（当前市场封板率偏低，冲高更宜果断高抛）" if (sentiment.get("available") and not sentiment.get("relay_friendly")) else ""
                 log_signal("REV_T_SELL", code, name, q["price"], q["vwap"], q["pct"], f"VWAP偏离{q['vwap_dev']:+.2f}%")
-                push_wechat(f"【反T高抛】{name} {q['pct']:+.2f}%", f"现价 **{q['price']:.3f}**，高于均价 {q['vwap']:.3f} 达 **{q['vwap_dev']:+.2f}%**（先卖后买）。")
+                push_wechat(f"【反T高抛】{name} {q['pct']:+.2f}%", f"现价 **{q['price']:.3f}**，高于均价 {q['vwap']:.3f} 达 **{q['vwap_dev']:+.2f}%**（先卖后买）。{weak_hint}{sent_note}")
             elif q["vwap_dev"] <= h["pos_t_vwap"] and q["pct"] <= -1.5 and can_alert(f"hold_{code}_pos_t"):
                 log_signal("POS_T_BUY", code, name, q["price"], q["vwap"], q["pct"], f"VWAP偏离{q['vwap_dev']:+.2f}%")
-                push_wechat(f"【正T低吸】{name} {q['pct']:+.2f}%", f"现价 **{q['price']:.3f}**，低于均价 {q['vwap']:.3f} 达 **{q['vwap_dev']:+.2f}%**（先买后卖）。")
+                push_wechat(f"【正T低吸】{name} {q['pct']:+.2f}%", f"现价 **{q['price']:.3f}**，低于均价 {q['vwap']:.3f} 达 **{q['vwap_dev']:+.2f}%**（先买后卖）。{sent_note}")
 
         if hm <= 1445:
             for w in watchlist:
                 code, name, tag = w["tx_code"], w["name"], w.get("tag", "")
-                if watch_state.get(code, "ALLOW_BUY") != "ALLOW_BUY": continue
                 q = quotes.get(code)
+                # P0 修复：默认禁止放行；若盘中晚启动错过 09:25，自动用当日真实开盘价补评准入
+                if code not in watch_state:
+                    state = evaluate_watch_gate(w, q)
+                    if state != "PENDING":
+                        watch_state[code] = state
+                        print(f"[{now.strftime('%H:%M:%S')}] 补评准入 {name}({tag}): open_gap={q['gap_pct']:+.2f}% -> {state}", flush=True)
+                if watch_state.get(code, "PENDING") != "ALLOW_BUY":
+                    continue
                 if not q or not q["vwap_valid"]: continue
                 d5 = delta5_map.get(code, 0.0)
                 if (-1.5 <= q["pct"] <= 3.8) and (-0.5 <= q["vwap_dev"] <= 0.6) and (q["price"] > q["low"] * 1.005) and (hm >= 940):
                     if can_alert(f"buy_{code}_pullback", 1800):
                         log_signal("OPEN_PULLBACK", code, name, q["price"], q["vwap"], q["pct"], tag)
-                        push_wechat(f"【可开仓·低吸】{name} {q['pct']:+.2f}%", f"{tag}｜现价 **{q['price']:.2f}**，回踩均价 {q['vwap']:.2f} 企稳，低点 {q['low']:.2f} 防守。")
+                        push_wechat(f"【可开仓·低吸】{name} {q['pct']:+.2f}%", f"{tag}｜现价 **{q['price']:.2f}**，回踩均价 {q['vwap']:.2f} 企稳，低点 {q['low']:.2f} 防守。{sent_note}")
                 elif (2.0 <= q["pct"] <= 5.8) and (0.8 <= q["vwap_dev"] <= 2.8) and (d5 >= 1.2):
                     if can_alert(f"buy_{code}_breakout", 1800):
                         log_signal("OPEN_BREAKOUT", code, name, q["price"], q["vwap"], q["pct"], f"{tag}|5m{d5:+.2f}%")
-                        push_wechat(f"【可开仓·点火】{name} {q['pct']:+.2f}%", f"{tag}｜5分钟急拉 **{d5:+.2f}%**，站稳均价 {q['vwap']:.2f}，防守看均价。")
+                        push_wechat(f"【可开仓·点火】{name} {q['pct']:+.2f}%", f"{tag}｜5分钟急拉 **{d5:+.2f}%**，站稳均价 {q['vwap']:.2f}，防守看均价。{sent_note}")
 
         time.sleep(POLL_SECONDS)
 
