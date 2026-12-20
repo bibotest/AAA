@@ -1,0 +1,17 @@
+﻿# 敏感密钥配置（绝对不要上传！）
+config.py
+
+# 本地 20 年大数据库与运行产物
+*.db
+*.db-wal
+*.db-shm
+*.log
+*.csv
+*.tmp
+watchlist.json
+last_pushed_date.txt
+
+# 虚拟环境与 IDE 配置
+.venv/
+__pycache__/
+.idea/
