@@ -219,19 +219,42 @@ def _is_clean_early_first_board(rec: dict, hot_inds: set[str]) -> bool:
     return early_and_clean and strong_backing
 
 
-def _action_hint_for_state(state: str, pos_pct: float) -> str:
-    pos_txt = f"当前约{pos_pct:.0f}%仓｜" if pos_pct > 0 else ""
+def _format_trend_item(s: dict, pos_pct: float) -> str:
+    state = s["state"]
+    cl = float(s.get("close", 0.0) or 0.0)
+    d_ma55 = float(s.get("d_ma55_hfq", 0.0) or 0.0)
+    m60_ma55 = float(s.get("m60_ma55_hfq", 0.0) or 0.0)
+    d_gap = ((cl / d_ma55) - 1.0) * 100.0 if (cl > 0 and d_ma55 > 0) else 0.0
+    m60_gap = ((cl / m60_ma55) - 1.0) * 100.0 if (cl > 0 and m60_ma55 > 0) else 0.0
+    gap_txt = f"距60mMA55 `{m60_gap:+.1f}%`｜距日MA55 `{d_gap:+.1f}%`"
+    pos_txt = f"约{pos_pct:.0f}%仓" if pos_pct > 0 else "宽基参考"
+
     if state == "趋势持有/共振":
-        return f"{pos_txt}持股/可做T(单次5%~8%)"
-    if state == "趋势持有(短调)":
-        return f"{pos_txt}持股观望/等15m企稳"
-    if state == "趋势减弱(防守)":
+        tag = "多周期共振"
+        hint = "顺势持有，盘中可做T（单次5%~8%）" if pos_pct > 0 else "趋势走强，可择机回踩关注"
+    elif state == "趋势持有(短调)":
+        tag = "趋势短调"
+        hint = "持股观望，等15m企稳再做T" if pos_pct > 0 else "短线休整观察"
+    elif state == "趋势减弱(防守)":
+        tag = "趋势减弱·防守"
         cut = max(5.0, round(pos_pct / 3.0)) if pos_pct > 0 else 0
-        return f"{pos_txt}逢高反T减{cut:.0f}%/禁重仓抄底" if pos_pct > 0 else "防守观察"
-    if state == "趋势启动候选":
-        return f"{pos_txt}观察待日线站上MA55"
-    cut = max(5.0, round(pos_pct / 2.0)) if pos_pct > 0 else 0
-    return f"{pos_txt}防守空仓/反抽减{cut:.0f}%/博B反≤5%" if pos_pct > 0 else "空仓观望"
+        hint = f"反抽遇60mMA55逢高减{cut:.0f}%，禁重仓抄底" if pos_pct > 0 else "防守观察"
+    elif state == "趋势启动候选":
+        tag = "B反转强候选"
+        hint = "观察能否放量站稳日线MA55"
+    else:
+        tag = "下降趋势·B反模式"
+        cut = max(5.0, round(pos_pct / 2.0)) if pos_pct > 0 else 0
+        if pos_pct > 0:
+            hint = f"B反窗口：反抽遇60m/日MA55分批兑现{cut:.0f}%；若放量破前低或日内-5%果断止损防C杀"
+        else:
+            hint = "下降趋势B反观察（观察是否放量收复60mMA55）"
+
+    return (
+        f"- **{s['name']}**（{pos_txt}｜`{tag}`）\n"
+        f"  {gap_txt}\n"
+        f"  节奏：{hint}"
+    )
 
 
 def main() -> None:
@@ -512,48 +535,63 @@ def main() -> None:
     us_line = " / ".join(f"{k} {v:+.2f}%" for k, v in us.items()) or "暂无"
 
     if core_trends:
-        trend_lines = [
-            f"- **{s['name']}**：`{s['state']}`｜C={s['model_C_d55_60m55']} / D={s['model_D_3tf']}｜{_action_hint_for_state(s['state'], pos_weights.get(s['tx_code'], 0.0))}"
-            for s in core_trends
-        ]
-        trend_block = "\n".join(trend_lines)
+        hold_trends = [s for s in core_trends if pos_weights.get(s["tx_code"], 0.0) > 0]
+        etf_trends = [s for s in core_trends if pos_weights.get(s["tx_code"], 0.0) <= 0]
+        parts = []
+        if hold_trends:
+            parts.append("#### 核心持仓（B反压力位 & 仓位节奏）\n\n" + "\n\n".join(
+                _format_trend_item(s, pos_weights.get(s["tx_code"], 0.0)) for s in hold_trends
+            ))
+        if etf_trends:
+            parts.append("#### 宽基温度计\n\n" + "\n\n".join(
+                _format_trend_item(s, 0.0) for s in etf_trends
+            ))
+        trend_block = "\n\n".join(parts)
     else:
         trend_block = "- 暂未读取到分钟库，请运行 `python sync_etf_and_minutes.py`"
 
     panic_banner = (
-        f"🚨 **系统性恐慌雷达已触发**（3日超卖 {len(opt_short4_raw)}/25｜20cm错杀 {len(opt_short1_20cm)}/3）-> 优先关注宽基/科技 ETF 分批左侧博弈！"
+        f"🚨 **系统性恐慌触发**（3日超卖 {len(opt_short4_raw)}/25｜20cm错杀 {len(opt_short1_20cm)}/3）-> 关注宽基/科技ETF分批左侧博弈"
         if panic_active
-        else f"平稳（3日超卖 {len(opt_short4_raw)}/25｜20cm错杀 {len(opt_short1_20cm)}/3｜孤立跌停已暂停）"
+        else f"平稳（3日超卖 {len(opt_short4_raw)}/25｜20cm错杀 {len(opt_short1_20cm)}/3）"
     )
 
+    short_dt = latest_date[5:] if len(latest_date) >= 10 else latest_date
     if cash_day:
-        headline = f"盘后风控与选股 V3.4 · 今日空仓观望 ({latest_date})"
-        action_block = f"今日 **0 只**新开仓标的，**空仓防守**（当前登记总仓位约 **{total_pos_pct:.0f}%** / 现金约 **{cash_pct:.0f}%**）。"
+        headline = f"盘后V3.4｜空仓观望 ({short_dt})"
+        action_block = f"- 今日 **0 只**新开仓标的，以存量持仓 B 反节奏为主（总仓位约 **{total_pos_pct:.0f}%** / 现金约 **{cash_pct:.0f}%**）。"
     else:
-        headline = f"盘后风控与选股 V3.4 · 精选 {len(new_wl)} 只 ({latest_date})"
-        action_block = "\n".join(
-            f"- **{x['name']}**（`{x['tx_code']}`）｜**{x['tier_label']}**｜{x['suggested_pos']}｜命中：{x['tag']}"
+        headline = f"盘后V3.4｜精选{len(new_wl)}只 ({short_dt})"
+        action_block = "\n\n".join(
+            f"- **{x['name']}**（`{x['tx_code']}`）｜**{x['tier_label']}**｜{x['suggested_pos']}\n  命中：{x['tag']}"
             for x in new_wl
         )
 
-    report = "\n".join(
+    overview_block = "\n".join(
         [
-            f"**数据日期**：{latest_date}（{data_source}｜覆盖 {scanned_ok} 只｜耗时 {time.time()-t0:.0f}s）",
-            f"**账户仓位基准**：总持仓约 **{total_pos_pct:.0f}%** / 现金约 **{cash_pct:.0f}%**",
-            f"**大盘环境**：{env_label}",
-            f"**短线情绪**：{sentiment['summary_line']}",
-            f"**恐慌雷达**：{panic_banner}",
-            f"**美股科技参考**：{us_line}",
-            "\n### 一、核心持仓 & 宽基 MA55 多周期风控（已落盘前瞻日志）",
+            f"- **数据日期**：{latest_date}（覆盖 {scanned_ok} 只｜耗时 {time.time()-t0:.0f}s）",
+            f"- **仓位基准**：总持仓约 **{total_pos_pct:.0f}%** / 现金约 **{cash_pct:.0f}%**",
+            f"- **大盘环境**：{env_label}",
+            f"- **短线情绪**：{sentiment['summary_line']}",
+            f"- **恐慌雷达**：{panic_banner}",
+            f"- **美股参考**：{us_line}",
+        ]
+    )
+
+    report = "\n\n".join(
+        [
+            "### 市场与账户总览",
+            overview_block,
+            "### 一、MA55 多周期坐标（B反压力与风控）",
             trend_block,
-            f"\n### 二、明日 09:15 实盘观察池（{len(new_wl)} / {MAX_DAILY_PICKS} 只｜波段主攻 + 擒龙辅助）",
+            f"### 二、明日 09:15 实盘观察池（{len(new_wl)}/{MAX_DAILY_PICKS} 只）",
             action_block,
-            "\n### 三、盘面参考池（仅作主线感知，不自动开仓）",
-            f"**产业主线波段候选（共 {len(swing_candidates)} 只）**",
+            "### 三、盘面参考池（仅感知主线，不自动开仓）",
+            f"#### 1. 产业主线波段候选（共 {len(swing_candidates)} 只）",
             fmt(swing_candidates, 3),
-            f"**短线擒龙·二板确认（情绪门控：{'开启' if dragon_env_allow else '关闭'}，共 {len(opt_dragon2b)} 只）**",
+            f"#### 2. 短线擒龙·二板确认（门控：{'开启' if dragon_env_allow else '关闭'}｜共 {len(opt_dragon2b)} 只）",
             fmt(opt_dragon2b, 3, show_zt=True),
-            f"**短线擒龙·干净早首板（共 {len(opt_short2)} 只）**",
+            f"#### 3. 短线擒龙·干净早首板（共 {len(opt_short2)} 只）",
             fmt(opt_short2, 3, show_zt=True),
         ]
     )
