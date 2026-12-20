@@ -1,4 +1,14 @@
 #!/usr/bin/env python3
+"""
+个人交易盘后选股与风控引擎 V3.4（四模块全链路实战版：每日 0~2 只 + 仓位建议 + 推送重试加固）
+
+核心模块：
+  1) 核心持仓与宽基 MA55 多周期风控面板：自动同步 ETF 日线 + 60m/15m 分钟线并落盘 model_forward_log.csv，
+     结合当前持仓占比给出明确的防守/减仓/持有动作建议。
+  2) 产业主线波段趋势（主策略，0~2 只）：收盘 > 日线 MA55 且走平/向上，合并唐奇安 20 日突破 + 60 日低位点火 + UZI 量价确认。
+  3) 短线擒龙（辅助策略，0~1 只）：仅情绪 FRIENDLY 且封板率 >= 65% 开启，优先真二板确认（2B），次选干净早首板（1B）。
+  4) 系统性恐慌雷达（独立低频预警）：暂停日常孤立 20cm 跌停错杀入池；仅群体性恐慌触发全局警报。
+"""
 from __future__ import annotations
 
 import json
@@ -18,35 +28,57 @@ import pandas as pd
 os.environ["SSL_CERT_FILE"] = certifi.where()
 os.environ["REQUESTS_CA_BUNDLE"] = certifi.where()
 
+import config as cfg
 import tickflow
 from config import DB_PATH, LAST_DATE_PATH, SERVERCHAN_KEY, WATCHLIST_PATH
 from sentiment_pool import fetch_market_sentiment
+from trend_model_lab import run_forward_log
 
 BJ_TZ = timezone(timedelta(hours=8))
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
 SSL_CTX = ssl.create_default_context(cafile=certifi.where())
 MIN_SCANNED_COUNT = 4500
+MAX_DAILY_PICKS = 2
+
+# 默认登记仓位占比（百分比），可在本地 config.py 中定义 POSITION_WEIGHTS 随时覆盖
+DEFAULT_POS_WEIGHTS = {
+    "sz300502": 30.0,  # 新易盛
+    "sh588170": 30.0,  # 科创半导ETF
+    "sz159952": 10.0,  # 创业板ETF
+    "sh688521": 7.0,   # 芯原股份
+}
 
 
-def push_wechat(title: str, content: str) -> bool:
+def get_pos_weights() -> dict[str, float]:
+    custom = getattr(cfg, "POSITION_WEIGHTS", None)
+    if isinstance(custom, dict) and custom:
+        return {str(k): float(v) for k, v in custom.items()}
+    return dict(DEFAULT_POS_WEIGHTS)
+
+
+def push_wechat(title: str, content: str, retries: int = 2) -> bool:
     if not SERVERCHAN_KEY or "填入你" in SERVERCHAN_KEY:
         print(f"[未配置SendKey] {title}\n{content}\n", flush=True)
         return True
     data = urllib.parse.urlencode({"title": title, "desp": content}).encode("utf-8")
-    req = urllib.request.Request(
-        f"https://sctapi.ftqq.com/{SERVERCHAN_KEY}.send",
-        data=data,
-        headers={"User-Agent": UA, "Content-Type": "application/x-www-form-urlencoded"},
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=15, context=SSL_CTX) as r:
-            res = json.loads(r.read().decode("utf-8"))
-        ok = res.get("code") == 0
-        print(f"[{datetime.now(BJ_TZ).strftime('%H:%M:%S')}] 微信推送: code={res.get('code')} | {title}", flush=True)
-        return ok
-    except Exception as exc:
-        print(f"[推送异常] {exc}", flush=True)
-        return False
+    for attempt in range(retries + 1):
+        req = urllib.request.Request(
+            f"https://sctapi.ftqq.com/{SERVERCHAN_KEY}.send",
+            data=data,
+            headers={"User-Agent": UA, "Content-Type": "application/x-www-form-urlencoded"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=15, context=SSL_CTX) as r:
+                res = json.loads(r.read().decode("utf-8"))
+            ok = res.get("code") == 0
+            print(f"[{datetime.now(BJ_TZ).strftime('%H:%M:%S')}] 微信推送(尝试{attempt+1}): code={res.get('code')} | {title}", flush=True)
+            if ok:
+                return True
+        except Exception as exc:
+            print(f"[推送异常 尝试{attempt+1}] {exc}", flush=True)
+        if attempt < retries:
+            time.sleep(3)
+    return False
 
 
 def fetch_us_overnight() -> dict[str, float]:
@@ -102,6 +134,26 @@ def ensure_local_db_updated(latest_date: str) -> bool:
     return False
 
 
+def sync_and_evaluate_core_trends() -> list[dict]:
+    sync_script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sync_etf_and_minutes.py")
+    if os.path.exists(sync_script):
+        print("[MA55多周期联动] 正在同步 ETF 日线与 60m/15m 分钟线...", flush=True)
+        try:
+            subprocess.run([sys.executable, sync_script], check=False, timeout=120)
+        except Exception as exc:
+            print(f"[分钟线同步跳过] {exc}", flush=True)
+    if not os.path.exists(DB_PATH):
+        return []
+    conn = sqlite3.connect(DB_PATH)
+    try:
+        return run_forward_log(conn, quiet=True)
+    except Exception as exc:
+        print(f"[MA55状态计算异常] {exc}", flush=True)
+        return []
+    finally:
+        conn.close()
+
+
 def load_bars_from_local_db(latest_date: str) -> dict[str, pd.DataFrame]:
     conn = sqlite3.connect(DB_PATH)
     try:
@@ -140,7 +192,6 @@ def load_bars_from_network(tf: tickflow.TickFlow) -> dict[str, pd.DataFrame]:
     for i in range(0, len(symbols), 400):
         batch = symbols[i : i + 400]
         try:
-            # 严格遵守 TickFlow MAX_SYMBOLS_PER_BATCH <= 100，设为 50 避免静默丢批
             part = tf.klines.batch(
                 batch, period="1d", count=70, adjust="backward", as_dataframe=True, max_workers=8, batch_size=50
             )
@@ -150,14 +201,48 @@ def load_bars_from_network(tf: tickflow.TickFlow) -> dict[str, pd.DataFrame]:
     return all_map
 
 
+def _is_dragon_2b(rec: dict, hot_inds: set[str]) -> bool:
+    z = rec.get("zt_info")
+    if not z or z.get("lbc", 0) != 2:
+        return False
+    early_clean = (z.get("fbt_raw", 150000) <= 103000) and (z.get("zbc", 9) <= 1)
+    liquid = (rec.get("amt_yi", 0.0) >= 5.0) or (z.get("hybk") in hot_inds and rec.get("amt_yi", 0.0) >= 3.5)
+    return early_clean and liquid
+
+
+def _is_clean_early_first_board(rec: dict, hot_inds: set[str]) -> bool:
+    z = rec.get("zt_info")
+    if not z or z.get("lbc", 1) != 1:
+        return False
+    early_and_clean = (z.get("fbt_raw", 150000) <= 103000) and (z.get("zbc", 9) <= 1)
+    strong_backing = (z.get("hybk") in hot_inds) or (rec.get("amt_yi", 0.0) >= 8.0)
+    return early_and_clean and strong_backing
+
+
+def _action_hint_for_state(state: str, pos_pct: float) -> str:
+    pos_txt = f"当前约{pos_pct:.0f}%仓｜" if pos_pct > 0 else ""
+    if state == "趋势持有/共振":
+        return f"{pos_txt}持股/可做T(单次5%~8%)"
+    if state == "趋势持有(短调)":
+        return f"{pos_txt}持股观望/等15m企稳"
+    if state == "趋势减弱(防守)":
+        cut = max(5.0, round(pos_pct / 3.0)) if pos_pct > 0 else 0
+        return f"{pos_txt}逢高反T减{cut:.0f}%/禁重仓抄底" if pos_pct > 0 else "防守观察"
+    if state == "趋势启动候选":
+        return f"{pos_txt}观察待日线站上MA55"
+    cut = max(5.0, round(pos_pct / 2.0)) if pos_pct > 0 else 0
+    return f"{pos_txt}防守空仓/反抽减{cut:.0f}%/博B反≤5%" if pos_pct > 0 else "空仓观望"
+
+
 def main() -> None:
     force_run = "--force" in sys.argv
     t0 = time.time()
-    print(f"[{datetime.now(BJ_TZ).strftime('%Y-%m-%d %H:%M:%S')}] 开始全市场盘后选股 V3.1...", flush=True)
+    print(f"[{datetime.now(BJ_TZ).strftime('%Y-%m-%d %H:%M:%S')}] 开始全市场盘后选股 V3.4（MA55多周期 + 仓位管理 + 波段 + 擒龙）...", flush=True)
     tf = tickflow.TickFlow.free()
 
     idx_df = tf.klines.get("000001.SH", period="1d", count=70, as_dataframe=True)
     idx_close = float(idx_df["close"].iloc[-1])
+    idx_ma55 = float(idx_df["close"].tail(55).mean())
     idx_ma60 = float(idx_df["close"].tail(60).mean())
     latest_date = str(idx_df["trade_date"].iloc[-1])
 
@@ -167,11 +252,11 @@ def main() -> None:
                 print(f"[休市/已推送] 最新交易日仍为 {latest_date}，跳过。", flush=True)
                 return
 
-    bull_env = idx_close >= idx_ma60
+    bull_env = idx_close >= idx_ma55
     env_label = (
-        f"多头偏强（上证 {idx_close:.2f} >= MA60 {idx_ma60:.2f}）"
+        f"多头偏强（上证 {idx_close:.2f} >= MA55 {idx_ma55:.2f} / MA60 {idx_ma60:.2f}）"
         if bull_env
-        else f"弱市防守（上证 {idx_close:.2f} < MA60 {idx_ma60:.2f}）"
+        else f"弱市防守（上证 {idx_close:.2f} < MA55 {idx_ma55:.2f} / MA60 {idx_ma60:.2f}）"
     )
 
     if ensure_local_db_updated(latest_date):
@@ -181,12 +266,25 @@ def main() -> None:
         data_source = "TickFlow网络直连"
         data_map = load_bars_from_network(tf)
 
-    sentiment = fetch_market_sentiment(latest_date, cache_ttl=60)
+    pos_weights = get_pos_weights()
+    total_pos_pct = sum(pos_weights.values())
+    cash_pct = max(0.0, 100.0 - total_pos_pct)
+
+    core_trends = sync_and_evaluate_core_trends()
+    holding_trend_map = {s["tx_code"]: s for s in core_trends}
+    growth_etf_bull = any(
+        s["d_above_ma55"] for s in core_trends if s["symbol"] in ("159952.SZ", "588000.SH", "588170.SH")
+    )
+
+    sentiment = fetch_market_sentiment(latest_date, cache_ttl=60, persist=True, db_path=DB_PATH, fallback_db=True)
     zt_map = sentiment.get("zt_map", {})
     hot_inds = set(sentiment.get("hot_industries", []))
-    relay_friendly = sentiment.get("relay_friendly", True)
+    relay_status = str(sentiment.get("relay_status", "UNKNOWN"))
+    seal_rate = float(sentiment.get("seal_rate", 0.0))
 
-    opt_short2, opt_short1, opt_short4_raw, opt_v2b, seq_picks, uzi_picks = [], [], [], [], [], []
+    opt_short2, opt_dragon2b, opt_short1_20cm, opt_short4_raw = [], [], [], []
+    swing_candidates, uzi_picks = [], []
+    all_recs: dict[str, dict] = {}
     hit_tags: dict[str, list[str]] = {}
     scanned_ok = 0
 
@@ -215,7 +313,12 @@ def main() -> None:
         amp = high_now - low_now
         close_pos = ((close_now - low_now) / amp) if amp > 0 else 1.0
 
-        ma5, ma20, ma60 = float(c.tail(5).mean()), float(c.tail(20).mean()), float(c.tail(60).mean())
+        ma5 = float(c.tail(5).mean())
+        ma20 = float(c.tail(20).mean())
+        ma55 = float(c.tail(55).mean())
+        ma55_prev5 = float(c.iloc[-60:-5].mean()) if len(c) >= 60 else ma55
+        ma55_up = ma55 >= ma55_prev5 * 0.997
+        ma60 = float(c.tail(60).mean())
         ma60_prev5 = float(c.iloc[-65:-5].mean()) if len(c) >= 65 else ma60
         ma60_up = ma60 >= ma60_prev5 * 0.995
         low60 = float(l.tail(60).min())
@@ -229,22 +332,48 @@ def main() -> None:
         amt_yi = amt / 1e8
         code6 = sym.split(".")[0]
         zt_info = zt_map.get(code6)
+        ma55_dist = (close_now / ma55 - 1.0) * 100.0 if ma55 > 0 else 0.0
 
         rec = {
             "sym": sym,
             "tx": to_tx_code(sym),
             "name": name,
+            "is_20cm": is_20cm,
             "pct": pct,
             "vr": vr,
             "amt_yi": amt_yi,
             "close_pos": close_pos,
+            "ma55_dist": ma55_dist,
             "zt_info": zt_info,
             "score": close_pos * 3.0 + min(vr, 4.0) * 0.6 + min(amt_yi / 10.0, 2.5),
         }
         tags = []
 
-        if (pct >= zt_th) and (close_now >= high_now * 0.995) and (prev5_max_pct < zt_prev) and (pos_low60 <= 40.0) and (amt >= 4e8):
-            # 东财涨停盘口质量加减分（注意：est_inflow_yi 仅作展示，不参与打分）
+        if is_20cm and (prev_close > ma60) and ma60_up and (pct <= dt_th) and (amt >= 2e8):
+            opt_short1_20cm.append(rec)
+        if (not bull_env) and (pct_3d <= -12.0) and (pos_low60 <= 25.0) and (vr >= 1.5) and (amt >= 3e8):
+            opt_short4_raw.append(rec)
+
+        is_donchian_break = (close_now > high20_prev) and (close_now > ma55) and ma55_up and (2.0 <= pct <= 9.0) and (vr >= 1.6) and (close_pos >= 0.65) and (amt >= 6e8) and (pct_5d <= 25.0)
+        is_low_ignite = (close_now > ma55) and ma55_up and (pos_low60 <= 22.0) and (3.0 <= pct <= 9.0) and (vr >= 2.0) and (close_pos >= 0.65) and (amt >= 5e8)
+        is_uzi_confirm = (3.0 <= pct <= 7.5) and (close_now > ma20) and (close_now > ma5) and (vr >= 2.0) and (pct_5d <= 22.0) and (close_pos >= 0.75) and (amt >= 8e8)
+
+        if is_donchian_break:
+            tags.append("MA55+唐奇安突破")
+        if is_low_ignite:
+            tags.append("MA55+低位点火")
+        if is_uzi_confirm:
+            uzi_picks.append(rec)
+            tags.append("UZI量价确认")
+
+        if is_donchian_break or is_low_ignite:
+            if is_uzi_confirm:
+                rec["score"] += 1.5
+            if zt_info and zt_info.get("hybk") in hot_inds:
+                rec["score"] += 1.0
+            swing_candidates.append(rec)
+
+        if (pct >= zt_th) and (close_now >= high_now * 0.995) and (amt >= 4e8):
             if zt_info:
                 if zt_info["fbt_raw"] <= 103000:
                     rec["score"] += 1.0
@@ -254,26 +383,17 @@ def main() -> None:
                     rec["score"] -= 1.2
                 if zt_info["hybk"] in hot_inds:
                     rec["score"] += 0.8
-            opt_short2.append(rec)
-            tags.append("Opt首板")
-        if (prev_close > ma60) and ma60_up and (pct <= dt_th) and (amt >= 2e8):
-            opt_short1.append(rec)
-            tags.append("Opt严格错杀")
-        if (not bull_env) and (pct_3d <= -12.0) and (pos_low60 <= 25.0) and (vr >= 1.5) and (amt >= 3e8):
-            opt_short4_raw.append(rec)
-        if (pos_low60 <= 18.0) and (3.0 <= pct <= 8.5) and (vr >= 2.2) and (close_pos >= 0.65) and (amt >= 4e8):
-            opt_v2b.append(rec)
-            tags.append("Opt低位点火")
-        if (close_now > high20_prev) and (ma20 >= ma60 * 0.98) and (2.0 <= pct <= 8.5) and (vr >= 1.8) and (close_pos >= 0.65) and (amt >= 6e8):
-            seq_picks.append(rec)
-            tags.append("Sequoia突破")
-        if (3.0 <= pct <= 7.0) and (close_now > ma20) and (close_now > ma5) and (vr >= 2.0) and (pct_5d <= 22.0) and (close_pos >= 0.75) and (amt >= 8e8):
-            uzi_picks.append(rec)
-            tags.append("UZI量价代理")
+            if _is_dragon_2b(rec, hot_inds):
+                opt_dragon2b.append(rec)
+                tags.append("擒龙二板确认")
+            elif (prev5_max_pct < zt_prev) and (pos_low60 <= 40.0):
+                opt_short2.append(rec)
+                tags.append("干净早首板")
+
         if tags:
             hit_tags[rec["tx"]] = tags
+            all_recs[rec["tx"]] = rec
 
-    # P0 完整性强校验：覆盖不足则中止，不覆盖 watchlist.json 也不写 last_pushed_date.txt
     if scanned_ok < MIN_SCANNED_COUNT:
         err_msg = (
             f"有效扫描仅 **{scanned_ok}** 只（低于安全阈值 {MIN_SCANNED_COUNT} 只），"
@@ -283,124 +403,171 @@ def main() -> None:
         push_wechat(f"【选股异常】覆盖不足仅 {scanned_ok} 只 ({latest_date})", err_msg)
         return
 
-    panic_active = len(opt_short4_raw) >= 25
-    opt_short4 = opt_short4_raw if panic_active else []
-    if panic_active:
-        for r in opt_short4:
-            hit_tags.setdefault(r["tx"], []).append("Opt恐慌超卖")
+    panic_oversold_active = len(opt_short4_raw) >= 25
+    panic_20cm_active = len(opt_short1_20cm) >= 3
+    panic_active = panic_oversold_active or panic_20cm_active
+    panic_radar_status = "TRIGGERED" if panic_active else "NORMAL"
 
-    for lst in (opt_short2, opt_short1, opt_short4, opt_v2b, seq_picks, uzi_picks):
+    for lst in (swing_candidates, opt_dragon2b, opt_short2, uzi_picks):
         for r in lst:
-            r["final_score"] = r["score"] + (len(hit_tags.get(r["tx"], [])) - 1) * 1.5
+            r["final_score"] = r["score"] + max(0, len(hit_tags.get(r["tx"], [])) - 1) * 1.5
         lst.sort(key=lambda x: x["final_score"], reverse=True)
+
+    resonance3_picks = [r for r in swing_candidates if len(hit_tags.get(r["tx"], [])) >= 2]
+    resonance3_picks.sort(key=lambda x: x["final_score"], reverse=True)
+
+    swing_env_allow = bull_env or growth_etf_bull or (seal_rate >= 65.0)
+    dragon_env_allow = (relay_status == "FRIENDLY") and (seal_rate >= 65.0)
+    clean_first_boards = [r for r in opt_short2 if _is_clean_early_first_board(r, hot_inds)] if dragon_env_allow else []
 
     new_wl, seen = [], set()
 
-    def add_wl(lst: list[dict], default_tag: str, limit: int, force_watch_only: bool = False) -> None:
+    def add_wl(lst: list[dict], tier: str, tier_label: str, limit: int, pos_suggest: str) -> int:
         cnt = 0
         for r in lst:
-            if r["tx"] in seen or len(new_wl) >= 7:
+            if r["tx"] in seen or len(new_wl) >= MAX_DAILY_PICKS:
                 continue
             seen.add(r["tx"])
-            item = {
+            new_wl.append({
                 "tx_code": r["tx"],
                 "name": r["name"],
-                "tag": "+".join(hit_tags.get(r["tx"], [default_tag])),
-            }
-            if force_watch_only:
-                item["relay_gate"] = "WATCH_ONLY"
-            new_wl.append(item)
+                "tag": "+".join(hit_tags.get(r["tx"], [tier_label])),
+                "tier": tier,
+                "tier_label": tier_label,
+                "ma55_dist": round(r.get("ma55_dist", 0.0), 2),
+                "suggested_pos": pos_suggest,
+                "relay_gate": "NORMAL",
+            })
             cnt += 1
             if cnt >= limit:
                 break
+        return cnt
 
-    # 情绪封板率 < 60% 时，Opt首板降权并标记为 WATCH_ONLY（仅观察不追接力）
-    s2_watch_only = sentiment.get("available", False) and (not relay_friendly)
-    if panic_active:
-        add_wl(opt_short4, "Opt恐慌超卖", 3)
-        add_wl(opt_short1, "Opt严格错杀", 2)
-        add_wl(opt_v2b, "Opt低位点火", 2)
-    elif bull_env:
-        add_wl(opt_short2, "Opt首板", 1 if s2_watch_only else 2, force_watch_only=s2_watch_only)
-        add_wl(opt_v2b, "Opt低位点火", 2)
-        add_wl(opt_short1, "Opt严格错杀", 1)
-        add_wl(uzi_picks, "UZI量价代理", 1)
-        add_wl(seq_picks, "Sequoia突破", 1)
-    else:
-        add_wl(opt_short1, "Opt严格错杀", 2)
-        add_wl(opt_v2b, "Opt低位点火", 2)
-        add_wl(opt_short2, "Opt首板", 1 if s2_watch_only else 2, force_watch_only=s2_watch_only)
-        add_wl(uzi_picks, "UZI量价代理", 1)
+    swing_pos_hint = f"建议首仓 {min(10, int(cash_pct))}%" if cash_pct >= 5 else "当前总仓偏高，须先减旧仓再开≤10%"
+    dragon_pos_hint = f"严格轻仓 ≤{min(5, int(cash_pct))}%" if cash_pct >= 5 else "须先腾出5%现金再试探"
+
+    swing_added = 0
+    if swing_env_allow:
+        swing_added += add_wl(resonance3_picks, "MULTI_RESONANCE", "产业波段·共振", 2, swing_pos_hint)
+        if swing_added < 2:
+            swing_added += add_wl(swing_candidates, "SWING_TREND", "产业波段·趋势", 2 - swing_added, swing_pos_hint)
+    elif resonance3_picks:
+        swing_added += add_wl(resonance3_picks, "MULTI_RESONANCE", "产业波段·弱市强共振", 1, f"弱市严控 ≤{min(8, int(cash_pct))}%")
+
+    dragon_added = 0
+    if dragon_env_allow and len(new_wl) < MAX_DAILY_PICKS:
+        if opt_dragon2b:
+            dragon_added += add_wl(opt_dragon2b, "DRAGON_2B", "短线擒龙·二板确认", 1, dragon_pos_hint)
+        elif clean_first_boards:
+            dragon_added += add_wl(clean_first_boards, "DRAGON_1B", "短线擒龙·顺风早板", 1, dragon_pos_hint)
+
+    cash_day = len(new_wl) == 0
 
     atomic_write_json(
         WATCHLIST_PATH,
         {
+            "version": "V3.4",
+            "mode": "MA55_SWING_DRAGON",
             "generated_date": latest_date,
             "data_source": data_source,
             "bull_env": bull_env,
+            "growth_etf_bull": growth_etf_bull,
             "panic_active": panic_active,
-            "relay_friendly": relay_friendly,
-            "seal_rate": sentiment.get("seal_rate", 0.0),
+            "panic_radar_status": panic_radar_status,
+            "panic_oversold_count": len(opt_short4_raw),
+            "panic_20cm_count": len(opt_short1_20cm),
+            "swing_count": len(swing_candidates),
+            "resonance3_count": len(resonance3_picks),
+            "dragon_2b_count": len(opt_dragon2b),
+            "clean_first_board_count": len(clean_first_boards),
+            "relay_status": relay_status,
+            "relay_friendly": relay_status == "FRIENDLY",
+            "seal_rate": seal_rate,
             "scanned_count": scanned_ok,
+            "cash_day": cash_day,
+            "total_pos_pct": round(total_pos_pct, 1),
+            "cash_pct": round(cash_pct, 1),
+            "core_trend_states": core_trends,
+            "holding_trend_map": holding_trend_map,
             "items": new_wl,
         },
     )
 
-    def fmt(lst: list[dict], top_n: int = 4, show_zt: bool = False) -> str:
+    def fmt(lst: list[dict], top_n: int = 3, show_zt: bool = False) -> str:
         if not lst:
             return "- 暂无符合条件标的"
         out = []
         for x in lst[:top_n]:
-            base = f"- **{x['name']}**（`{x['sym']}`）：{x['pct']:+.2f}%｜量比 {x['vr']:.1f}｜收盘位 {x['close_pos']*100:.0f}%｜成交 {x['amt_yi']:.1f}亿"
+            base = (
+                f"- **{x['name']}**（`{x['sym']}`）：{x['pct']:+.2f}%｜量比 {x['vr']:.1f}｜"
+                f"距MA55 {x.get('ma55_dist', 0.0):+.1f}%｜成交 {x['amt_yi']:.1f}亿"
+            )
             z = x.get("zt_info")
             if show_zt and z:
-                base += f"｜首封 {z['fbt']}｜炸 {z['zbc']}次｜封单 {z['fund_yi']:.2f}亿｜{z['hybk'] or '-'}（净流入估 {z['est_inflow_yi']:+.2f}亿，仅供参考）"
+                base += f"｜{z['lbc']}板｜首封 {z['fbt']}｜炸 {z['zbc']}次｜{z['hybk'] or '-'}"
             out.append(base)
         return "\n".join(out)
 
     us = fetch_us_overnight()
     us_line = " / ".join(f"{k} {v:+.2f}%" for k, v in us.items()) or "暂无"
-    panic_note = f"已激活（全市场达标 {len(opt_short4_raw)} 只 >= 25）" if panic_active else f"未激活（仅 {len(opt_short4_raw)} 只 < 25）"
-    s2_title = "**1) 真首板（封板率<60%，明日仅观察 WATCH_ONLY）**" if s2_watch_only else "**1) 真首板（仅做次日高开 0%~6%）**"
+
+    if core_trends:
+        trend_lines = [
+            f"- **{s['name']}**：`{s['state']}`｜C={s['model_C_d55_60m55']} / D={s['model_D_3tf']}｜{_action_hint_for_state(s['state'], pos_weights.get(s['tx_code'], 0.0))}"
+            for s in core_trends
+        ]
+        trend_block = "\n".join(trend_lines)
+    else:
+        trend_block = "- 暂未读取到分钟库，请运行 `python sync_etf_and_minutes.py`"
+
+    panic_banner = (
+        f"🚨 **系统性恐慌雷达已触发**（3日超卖 {len(opt_short4_raw)}/25｜20cm错杀 {len(opt_short1_20cm)}/3）-> 优先关注宽基/科技 ETF 分批左侧博弈！"
+        if panic_active
+        else f"平稳（3日超卖 {len(opt_short4_raw)}/25｜20cm错杀 {len(opt_short1_20cm)}/3｜孤立跌停已暂停）"
+    )
+
+    if cash_day:
+        headline = f"盘后风控与选股 V3.4 · 今日空仓观望 ({latest_date})"
+        action_block = f"今日 **0 只**新开仓标的，**空仓防守**（当前登记总仓位约 **{total_pos_pct:.0f}%** / 现金约 **{cash_pct:.0f}%**）。"
+    else:
+        headline = f"盘后风控与选股 V3.4 · 精选 {len(new_wl)} 只 ({latest_date})"
+        action_block = "\n".join(
+            f"- **{x['name']}**（`{x['tx_code']}`）｜**{x['tier_label']}**｜{x['suggested_pos']}｜命中：{x['tag']}"
+            for x in new_wl
+        )
 
     report = "\n".join(
         [
             f"**数据日期**：{latest_date}（{data_source}｜覆盖 {scanned_ok} 只｜耗时 {time.time()-t0:.0f}s）",
+            f"**账户仓位基准**：总持仓约 **{total_pos_pct:.0f}%** / 现金约 **{cash_pct:.0f}%**",
             f"**大盘环境**：{env_label}",
             f"**短线情绪**：{sentiment['summary_line']}",
-            f"**恐慌超卖开关**：{panic_note}",
+            f"**恐慌雷达**：{panic_banner}",
             f"**美股科技参考**：{us_line}",
-            "\n### 一、Opt 核心策略",
-            s2_title,
-            fmt(opt_short2, 4, show_zt=True),
-            "**2) 严格跌停错杀**",
-            fmt(opt_short1, 4),
-            "**3) 恐慌急跌超卖**",
-            fmt(opt_short4, 4),
-            "**4) 60日低位点火**",
-            fmt(opt_v2b, 3),
-            "\n### 二、量价观察池（仅盘中确认）",
-            "**UZI 量价代理版**",
-            fmt(uzi_picks, 3),
-            "**Sequoia 突破版**",
-            fmt(seq_picks, 3),
-            f"\n### 三、明日 09:15 盯盘清单（{len(new_wl)} 只）",
-            "、".join(
-                f"**{x['name']}**({x['tag']}{'/仅观察' if x.get('relay_gate') == 'WATCH_ONLY' else ''})"
-                for x in new_wl
-            )
-            or "今日空仓观望",
+            "\n### 一、核心持仓 & 宽基 MA55 多周期风控（已落盘前瞻日志）",
+            trend_block,
+            f"\n### 二、明日 09:15 实盘观察池（{len(new_wl)} / {MAX_DAILY_PICKS} 只｜波段主攻 + 擒龙辅助）",
+            action_block,
+            "\n### 三、盘面参考池（仅作主线感知，不自动开仓）",
+            f"**产业主线波段候选（共 {len(swing_candidates)} 只）**",
+            fmt(swing_candidates, 3),
+            f"**短线擒龙·二板确认（情绪门控：{'开启' if dragon_env_allow else '关闭'}，共 {len(opt_dragon2b)} 只）**",
+            fmt(opt_dragon2b, 3, show_zt=True),
+            f"**短线擒龙·干净早首板（共 {len(opt_short2)} 只）**",
+            fmt(opt_short2, 3, show_zt=True),
         ]
     )
 
-    # P0 修复：仅在推送确认成功后才记录 last_pushed_date.txt
-    if push_wechat(f"收盘全市场选股 V3.1 ({latest_date})", report):
+    if push_wechat(headline, report):
         with open(LAST_DATE_PATH, "w", encoding="utf-8") as f:
             f.write(latest_date)
     else:
         print("[警告] 微信推送失败，未写入 last_pushed_date.txt，稍后可重试。", flush=True)
 
-    print(f"完成！覆盖 {scanned_ok} 只，写入 {len(new_wl)} 只 -> {WATCHLIST_PATH}", flush=True)
+    print(
+        f"完成！覆盖 {scanned_ok} 只，实盘入池 {len(new_wl)} 只（波段={swing_added}, 擒龙={dragon_added}, cash_day={cash_day}）-> {WATCHLIST_PATH}",
+        flush=True,
+    )
 
 
 if __name__ == "__main__":

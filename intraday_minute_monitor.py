@@ -1,28 +1,149 @@
 #!/usr/bin/env python3
+"""
+分钟级盘中实时监控与微信推送 V3.4（全链路实战加固版）
+
+已完整落地全部 7 项工程加固 + 4 大新增实战功能：
+  1) 防多开单实例 PID 锁（配合 setup_windows_tasks.py 每日 09:10 自动启动）。
+  2) MA55 多周期实盘实时推演（自动按昨收消除复权价差），60m/15m 节点破位或共振立即推送。
+  3) 彻底解决「趋势结束 vs 正T低吸」冲突，并支持左/右侧分层：
+       - 多头持有态：正常发【正T低吸】/【反T高抛】；
+       - 防守/空仓态：屏蔽普通【正T低吸】，仅允许在深跌企稳时发【逆势B反试探·轻仓】（严格限 ≤5% 仓位 + 硬止损）。
+  4) 每一次做T / 买入 / 卖出 / 破位风控推送，全部强制附带具体仓位建议（读取本地 config.py 的 POSITION_WEIGHTS）。
+  5) 3 个高价值固定盘中节点：09:25 开盘策略、11:30 午间复盘、14:40 尾盘隔夜风控评估。
+  6) 日内状态文件持久化（intraday_state_YYYY-MM-DD.json）：重启无损恢复 RISK_BLOCK、冷却、已发送标记与雷达去重游标。
+  7) 观察池过期严格校验 + 法定休市日自动识别 + 微信推送失败重试 2 次（仅成功才进冷却）+ 异常崩溃微信告警。
+  8) 接入三大实战雷达：国家队宽基 ETF 放量雷达 + 财联社政策关键词快报 + 狼大 NGA 发言监控（读取本地 config.py 的 NGA_COOKIE）。
+"""
 from __future__ import annotations
 
+import atexit
 import csv
 import json
 import os
+import sqlite3
 import ssl
+import sys
 import time
+import traceback
 import urllib.parse
 import urllib.request
 from collections import deque
 from datetime import datetime, timedelta, timezone
 
 import certifi
-from config import HOLDINGS, JOURNAL_PATH, SECTORS, SERVERCHAN_KEY, WATCHLIST_PATH
+import config as cfg
+from config import DB_PATH, HOLDINGS, JOURNAL_PATH, SECTORS, SERVERCHAN_KEY, WATCHLIST_PATH
+from market_radars import (
+    NATIONAL_TEAM_ETFS,
+    evaluate_national_team_radar,
+    fetch_cls_keyword_news,
+    fetch_nga_author_updates,
+    load_etf_20d_avg_amount_yi,
+)
 from sentiment_pool import fetch_market_sentiment
+from trend_model_lab import classify_four_states, get_core_trend_snapshot
 
 BJ_TZ = timezone(timedelta(hours=8))
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+PID_FILE = os.path.join(BASE_DIR, "intraday_monitor.pid")
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
 SSL_CTX = ssl.create_default_context(cafile=certifi.where())
 POLL_SECONDS = 60
 COOLDOWN_SECONDS = 900
 
-_last_alert: dict[str, float] = {}
+DEFAULT_POS_WEIGHTS = {
+    "sz300502": 30.0,
+    "sh588170": 30.0,
+    "sz159952": 10.0,
+    "sh688521": 7.0,
+}
+
 _ts_history: dict[str, deque] = {}
+
+BAR60_CLOSE_HM = {1030, 1130, 1400, 1500}
+BAR15_CLOSE_HM = {
+    945, 1000, 1015, 1030, 1045, 1100, 1115, 1130,
+    1315, 1330, 1345, 1400, 1415, 1430, 1445, 1500,
+}
+
+
+def get_pos_weights() -> dict[str, float]:
+    custom = getattr(cfg, "POSITION_WEIGHTS", None)
+    if isinstance(custom, dict) and custom:
+        return {str(k): float(v) for k, v in custom.items()}
+    return dict(DEFAULT_POS_WEIGHTS)
+
+
+def get_nga_cookie() -> str:
+    return str(getattr(cfg, "NGA_COOKIE", "") or "").strip()
+
+
+def acquire_single_instance_lock() -> bool:
+    """防止 Windows 计划任务与手动启动重叠产生双份推送。"""
+    if os.path.exists(PID_FILE):
+        try:
+            old_pid = int(open(PID_FILE, "r", encoding="utf-8").read().strip())
+            if old_pid > 0 and old_pid != os.getpid():
+                os.kill(old_pid, 0)
+                print(f"[已存在运行实例 PID={old_pid}] 本次启动自动退出，避免重复推送。", flush=True)
+                return False
+        except Exception:
+            pass
+    with open(PID_FILE, "w", encoding="utf-8") as f:
+        f.write(str(os.getpid()))
+
+    def _cleanup():
+        try:
+            if os.path.exists(PID_FILE) and open(PID_FILE).read().strip() == str(os.getpid()):
+                os.remove(PID_FILE)
+        except Exception:
+            pass
+
+    atexit.register(_cleanup)
+    return True
+
+
+def state_file_for_date(date_str: str) -> str:
+    return os.path.join(BASE_DIR, f"intraday_state_{date_str}.json")
+
+
+def load_daily_state(date_str: str) -> dict:
+    path = state_file_for_date(date_str)
+    default = {
+        "date": date_str,
+        "opening_sent": False,
+        "midday_sent": False,
+        "preclose_sent": False,
+        "stale_wl_warned": False,
+        "nga_auth_warned": False,
+        "holding_state": {h["tx_code"]: "NORMAL" for h in HOLDINGS},
+        "watch_state": {},
+        "last_alert": {},
+        "cls_last_id": 0,
+        "nga_last_pid": 0,
+        "checked_60m": [],
+        "checked_15m": [],
+    }
+    if os.path.exists(path):
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                saved = json.load(f)
+            if isinstance(saved, dict) and saved.get("date") == date_str:
+                default.update(saved)
+        except Exception:
+            pass
+    return default
+
+
+def save_daily_state(state: dict) -> None:
+    path = state_file_for_date(state["date"])
+    tmp = path + ".tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(state, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, path)
+    except Exception:
+        pass
 
 
 def log_signal(sig_type: str, code: str, name: str, price: float, vwap: float, pct: float, note: str) -> None:
@@ -32,40 +153,139 @@ def log_signal(sig_type: str, code: str, name: str, price: float, vwap: float, p
         w = csv.writer(f)
         if new_file:
             w.writerow(["date", "time", "signal_type", "code", "name", "price", "vwap", "pct", "note"])
-        w.writerow([now.strftime("%Y-%m-%d"), now.strftime("%H:%M:%S"), sig_type, code, name, f"{price:.3f}", f"{vwap:.3f}", f"{pct:+.2f}%", note])
+        w.writerow([
+            now.strftime("%Y-%m-%d"),
+            now.strftime("%H:%M:%S"),
+            sig_type,
+            code,
+            name,
+            f"{price:.3f}",
+            f"{vwap:.3f}",
+            f"{pct:+.2f}%",
+            note,
+        ])
 
 
-def load_watchlist() -> tuple[str, list[dict]]:
+def load_watchlist_payload() -> tuple[str, list[dict], dict[str, dict]]:
     try:
         with open(WATCHLIST_PATH, "r", encoding="utf-8") as f:
             data = json.load(f)
         if isinstance(data, dict):
-            return str(data.get("generated_date", "")), list(data.get("items", []))
+            return (
+                str(data.get("generated_date", "")),
+                list(data.get("items", [])),
+                dict(data.get("holding_trend_map", {})),
+            )
         if isinstance(data, list):
-            return "", data
+            return "", data, {}
     except Exception:
         pass
-    return "", []
+    return "", [], {}
 
 
-def push_wechat(title: str, content: str) -> None:
+def is_watchlist_fresh(gen_dt: str, today_str: str) -> tuple[bool, str]:
+    """校验 watchlist.json 是否对应最近一个有效交易日（防止盘后选股失败沿用陈旧清单）。"""
+    if not gen_dt:
+        return False, "观察池缺少生成日期"
+    if gen_dt == today_str:
+        return True, "当日有效"
+    try:
+        d_gen = datetime.strptime(gen_dt, "%Y-%m-%d").date()
+        d_now = datetime.strptime(today_str, "%Y-%m-%d").date()
+        gap_days = (d_now - d_gen).days
+    except Exception:
+        return False, f"观察池日期格式异常({gen_dt})"
+
+    # 若本地数据库有更晚的上证日线（说明中间漏跑盘后选股），判定过期
+    if os.path.exists(DB_PATH):
+        try:
+            conn = sqlite3.connect(DB_PATH)
+            try:
+                row = conn.execute(
+                    "SELECT MAX(trade_date) FROM daily_bars WHERE symbol='000001.SH' AND trade_date < ?",
+                    (today_str,),
+                ).fetchone()
+                prev_db_dt = str(row[0] or "") if row else ""
+                if prev_db_dt and gen_dt < prev_db_dt:
+                    return False, f"观察池({gen_dt})早于上一交易日({prev_db_dt})"
+            finally:
+                conn.close()
+        except Exception:
+            pass
+
+    if gap_days > 10:
+        return False, f"观察池({gen_dt})距今已超过10天"
+    return True, f"有效({gen_dt})"
+
+
+def load_intraday_trend_baselines() -> dict[str, dict]:
+    if not os.path.exists(DB_PATH):
+        return {}
+    conn = sqlite3.connect(DB_PATH)
+    try:
+        snaps = get_core_trend_snapshot(conn, include_tails=True)
+    except Exception as exc:
+        print(f"[MA55基线加载跳过] {exc}", flush=True)
+        return {}
+    finally:
+        conn.close()
+    return {s["tx_code"]: s for s in snaps}
+
+
+def calc_live_ma55(closes_hfq: list[float], scale: float, live_price: float) -> tuple[float, bool]:
+    if len(closes_hfq) < 54 or scale <= 0:
+        return 0.0, False
+    series = [c * scale for c in closes_hfq] + [live_price]
+    ma_now = sum(series[-55:]) / 55.0
+    if len(series) >= 57:
+        ma_prev2 = sum(series[-57:-2]) / 55.0
+        ma_up = ma_now >= ma_prev2 * 0.999
+    else:
+        ma_up = True
+    return ma_now, ma_up
+
+
+def push_wechat(title: str, content: str, retries: int = 2) -> bool:
+    """带重试与严格状态返回：仅推送成功返回 True，失败不误触发冷却或已发送标记。"""
     if not SERVERCHAN_KEY or "填入你" in SERVERCHAN_KEY:
         print(f"[未配置SendKey] {title}\n{content}\n", flush=True)
-        return
+        return True
     data = urllib.parse.urlencode({"title": title, "desp": content}).encode("utf-8")
-    req = urllib.request.Request(f"https://sctapi.ftqq.com/{SERVERCHAN_KEY}.send", data=data, headers={"User-Agent": UA, "Content-Type": "application/x-www-form-urlencoded"})
-    try:
-        with urllib.request.urlopen(req, timeout=10, context=SSL_CTX) as r:
-            res = json.loads(r.read().decode("utf-8"))
-        print(f"[{datetime.now(BJ_TZ).strftime('%H:%M:%S')}] 推送: code={res.get('code')} | {title}", flush=True)
-    except Exception as exc:
-        print(f"[推送异常] {exc}", flush=True)
+    for attempt in range(retries + 1):
+        req = urllib.request.Request(
+            f"https://sctapi.ftqq.com/{SERVERCHAN_KEY}.send",
+            data=data,
+            headers={"User-Agent": UA, "Content-Type": "application/x-www-form-urlencoded"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=12, context=SSL_CTX) as r:
+                res = json.loads(r.read().decode("utf-8"))
+            ok = res.get("code") == 0
+            print(f"[{datetime.now(BJ_TZ).strftime('%H:%M:%S')}] 推送(尝试{attempt+1}): code={res.get('code')} | {title}", flush=True)
+            if ok:
+                return True
+        except Exception as exc:
+            print(f"[推送异常 尝试{attempt+1}] {exc}", flush=True)
+        if attempt < retries:
+            time.sleep(3)
+    return False
 
 
-def can_alert(key: str, cooldown: int = COOLDOWN_SECONDS) -> bool:
-    now = time.time()
-    if now - _last_alert.get(key, 0.0) >= cooldown:
-        _last_alert[key] = now
+def is_cooldown_ready(daily_state: dict, key: str, cooldown: int = COOLDOWN_SECONDS) -> bool:
+    last_ts = float(daily_state["last_alert"].get(key, 0.0))
+    return (time.time() - last_ts) >= cooldown
+
+
+def mark_alert_sent(daily_state: dict, key: str) -> None:
+    daily_state["last_alert"][key] = time.time()
+    save_daily_state(daily_state)
+
+
+def push_with_cooldown(daily_state: dict, key: str, title: str, content: str, cooldown: int = COOLDOWN_SECONDS) -> bool:
+    if not is_cooldown_ready(daily_state, key, cooldown):
+        return False
+    if push_wechat(title, content):
+        mark_alert_sent(daily_state, key)
         return True
     return False
 
@@ -93,11 +313,19 @@ def fetch_a_quotes(tx_codes: list[str]) -> dict[str, dict]:
             continue
         open_p, vol_hand, amt_wan = float(parts[5] or 0), float(parts[6] or 0), float(parts[37] or 0)
         high_p, low_p = float(parts[33] or price), float(parts[34] or price)
+        quote_dt = str(parts[30] or "")[:8]  # YYYYMMDD
         vwap = (amt_wan * 10000.0) / (vol_hand * 100.0) if vol_hand > 0 else 0.0
         vwap_valid = (vwap > 0) and (low_p * 0.95 <= vwap <= high_p * 1.05)
         out[code] = {
-            "price": price, "prev_close": prev_close, "open": open_p, "high": high_p, "low": low_p,
-            "vwap": vwap if vwap_valid else price, "vwap_valid": vwap_valid, "amt_yi": amt_wan / 10000.0,
+            "price": price,
+            "prev_close": prev_close,
+            "open": open_p,
+            "high": high_p,
+            "low": low_p,
+            "quote_date": quote_dt,
+            "vwap": vwap if vwap_valid else price,
+            "vwap_valid": vwap_valid,
+            "amt_yi": amt_wan / 10000.0,
             "pct": (price / prev_close - 1.0) * 100.0,
             "gap_pct": (open_p / prev_close - 1.0) * 100.0 if open_p > 0 else (price / prev_close - 1.0) * 100.0,
             "vwap_dev": (price / vwap - 1.0) * 100.0 if vwap_valid else 0.0,
@@ -130,16 +358,20 @@ def update_5m_momentum(code: str, pct: float, now_ts: float) -> float:
     return (pct - dq[0][1]) if (len(dq) >= 2 and (now_ts - dq[0][0]) >= 240) else 0.0
 
 
-def evaluate_watch_gate(w: dict, q: dict | None) -> str:
-    """P0 修复：统一开盘准入判定（含盘中晚启动补评，默认禁止放行）。"""
+def evaluate_watch_gate(w: dict, q: dict | None, sentiment: dict | None = None) -> str:
     if w.get("relay_gate") == "WATCH_ONLY":
         return "WATCH_ONLY"
     if not q or q["open"] <= 0:
         return "PENDING"
-    gap, tag = q["gap_pct"], w.get("tag", "")
-    if "首板" in tag:
-        return "ALLOW_BUY" if (0.0 <= gap < 6.0) else "WATCH_ONLY"
-    return "ALLOW_BUY" if (-2.0 <= gap < 5.5) else "WATCH_ONLY"
+    gap = q["gap_pct"]
+    tier = w.get("tier", "")
+    tag = w.get("tag", "")
+    is_dragon = tier in ("DRAGON_2B", "DRAGON_1B", "CLEAN_FIRST_BOARD") or ("擒龙" in tag) or ("首板" in tag) or ("二板" in tag)
+    if is_dragon:
+        if sentiment and sentiment.get("available") and not sentiment.get("relay_friendly"):
+            return "WATCH_ONLY"
+        return "ALLOW_BUY" if (0.0 <= gap <= 6.5) else "WATCH_ONLY"
+    return "ALLOW_BUY" if (-2.0 <= gap <= 4.5) else "WATCH_ONLY"
 
 
 def describe_auction(snap: dict, final_gap: float) -> str:
@@ -162,45 +394,115 @@ def describe_auction(snap: dict, final_gap: float) -> str:
     return f"{traj}【{tag}】"
 
 
-def main() -> None:
-    gen_dt, wl = load_watchlist()
-    print(f"[{datetime.now(BJ_TZ).strftime('%Y-%m-%d %H:%M:%S')}] 分钟级盯盘 V3.1 已启动（清单日期 {gen_dt or '待更新'}，{len(wl)} 只）", flush=True)
-    push_wechat("PyCharm 分钟级盯盘 V3.1 已启动", f"- **固定持仓**：{', '.join(h['name'] for h in HOLDINGS)}\n- **推荐股（{gen_dt or '待更新'}）**：{', '.join(x['name'] for x in wl) or '空仓观望'}")
+def run_monitor_loop() -> None:
+    pos_weights = get_pos_weights()
+    total_pos = sum(pos_weights.values())
+    cash_pct = max(0.0, 100.0 - total_pos)
 
-    cur_date, lunch_cleared_date, opening_sent_date = "", "", ""
-    auction_snap, holding_state, watch_state = {}, {}, {}
+    gen_dt, wl, wl_trend_map = load_watchlist_payload()
+    trend_baselines = load_intraday_trend_baselines()
+    etf_avg20 = load_etf_20d_avg_amount_yi(DB_PATH)
+    nga_cookie = get_nga_cookie()
+
+    hold_summary = []
+    for h in HOLDINGS:
+        b = trend_baselines.get(h["tx_code"]) or wl_trend_map.get(h["tx_code"]) or {}
+        pw = pos_weights.get(h["tx_code"], 0.0)
+        hold_summary.append(f"{h['name']}({pw:.0f}%｜{b.get('state', '未知')})")
+
+    print(
+        f"[{datetime.now(BJ_TZ).strftime('%Y-%m-%d %H:%M:%S')}] 分钟级盯盘 V3.4 已启动"
+        f"（清单 {gen_dt or '待更新'}，{len(wl)} 只 | MA55基线 {len(trend_baselines)} 只 | NGA监控={'开' if nga_cookie else '未配Cookie'}）",
+        flush=True,
+    )
+    push_wechat(
+        "PyCharm 分钟级盯盘 V3.4 已启动",
+        f"- **固定持仓与仓位**：{', '.join(hold_summary)}（总仓位约 {total_pos:.0f}% / 现金 {cash_pct:.0f}%）\n"
+        f"- **实盘观察池（{gen_dt or '待更新'}）**：{', '.join(x['name'] + '[' + x.get('tier_label', '') + ']' for x in wl) or '空仓观望'}\n"
+        f"- **雷达状态**：国家队宽基放量雷达已就绪｜财联社快报已就绪｜狼大NGA监控：{'已开启' if nga_cookie else '待在本地config.py配置NGA_COOKIE'}",
+    )
+
+    cur_date, lunch_cleared_date = "", ""
+    daily_state: dict = {}
+    auction_snap: dict = {}
+    live_trend_state: dict[str, dict] = {}
+    last_news_poll, last_nga_poll = 0.0, 0.0
 
     while True:
         now = datetime.now(BJ_TZ)
-        today_str, hm = now.strftime("%Y-%m-%d"), now.hour * 100 + now.minute
+        today_str, today_ymd = now.strftime("%Y-%m-%d"), now.strftime("%Y%m%d")
+        hm = now.hour * 100 + now.minute
 
         if cur_date != today_str:
             cur_date, auction_snap = today_str, {}
-            holding_state = {h["tx_code"]: "NORMAL" for h in HOLDINGS}
-            watch_state = {}
+            daily_state = load_daily_state(today_str)
             _ts_history.clear()
+            pos_weights = get_pos_weights()
+            total_pos = sum(pos_weights.values())
+            cash_pct = max(0.0, 100.0 - total_pos)
+            trend_baselines = load_intraday_trend_baselines()
+            etf_avg20 = load_etf_20d_avg_amount_yi(DB_PATH)
+            nga_cookie = get_nga_cookie()
+            live_trend_state = {}
+            for code, b in trend_baselines.items():
+                live_trend_state[code] = {
+                    "state": b.get("state", "趋势结束(空仓)"),
+                    "c_sig": b.get("model_C_d55_60m55", "CASH"),
+                    "d_sig": b.get("model_D_3tf", "CASH"),
+                    "below60_cnt": int(b.get("below60_cnt", 0)),
+                    "allow_pos_t": bool(b.get("allow_pos_t", False)),
+                    "m60_closes": list(b.get("m60_tail_closes", [])),
+                    "m15_closes": list(b.get("m15_tail_closes", [])),
+                }
 
         if 1132 <= hm <= 1259:
             if lunch_cleared_date != today_str:
                 _ts_history.clear()
                 lunch_cleared_date = today_str
-            time.sleep(30); continue
+            time.sleep(30)
+            continue
 
         if now.weekday() >= 5 or not ((915 <= hm <= 1131) or (1300 <= hm <= 1501)):
-            time.sleep(30); continue
+            time.sleep(30)
+            continue
 
-        _, watchlist = load_watchlist()
+        gen_dt, watchlist, wl_trend_map = load_watchlist_payload()
+        wl_fresh, wl_reason = is_watchlist_fresh(gen_dt, today_str)
+        if (not wl_fresh) and watchlist and (not daily_state.get("stale_wl_warned")):
+            if push_wechat(
+                f"【观察池过期告警】({today_str})",
+                f"检测到 `watchlist.json` 已过期（{wl_reason}），已自动锁定今日全部新开仓提醒，避免沿用旧清单。请先补跑 `python daily_scanner.py --force`。",
+            ):
+                daily_state["stale_wl_warned"] = True
+                save_daily_state(daily_state)
+
         name_map = {h["tx_code"]: h["name"] for h in HOLDINGS}
         for w in watchlist:
             name_map[w["tx_code"]] = w["name"]
-        all_codes = [h["tx_code"] for h in HOLDINGS] + [w["tx_code"] for w in watchlist] + [s[0] for s in SECTORS]
+        all_codes = (
+            ["sh000001"]
+            + [h["tx_code"] for h in HOLDINGS]
+            + [w["tx_code"] for w in watchlist]
+            + list(trend_baselines.keys())
+            + [x[0] for x in NATIONAL_TEAM_ETFS]
+            + [s[0] for s in SECTORS]
+        )
 
         try:
             quotes = fetch_a_quotes(all_codes)
         except Exception as exc:
             print(f"[{now.strftime('%H:%M:%S')}] 行情失败: {exc}", flush=True)
-            time.sleep(15 if hm < 930 else POLL_SECONDS); continue
+            time.sleep(15 if hm < 930 else POLL_SECONDS)
+            continue
 
+        # 法定节假日休市自动识别：09:32 后若上证指数行情日期仍非今日，视为法定休市日
+        sh_q = quotes.get("sh000001")
+        if hm >= 932 and sh_q and sh_q.get("quote_date") and sh_q["quote_date"] != today_ymd:
+            print(f"[{now.strftime('%H:%M:%S')}] 识别到法定休市日（上证最新行情日期 {sh_q['quote_date']} != {today_ymd}），休眠等待。", flush=True)
+            time.sleep(300)
+            continue
+
+        # 09:15 ~ 09:24 集合竞价异动
         if 915 <= hm <= 924:
             alerts = []
             for code, nm in name_map.items():
@@ -208,116 +510,413 @@ def main() -> None:
                 if not q:
                     continue
                 s, pct = auction_snap.setdefault(code, {}), q["pct"]
-                if hm <= 916 and "p915" not in s: s["p915"] = pct
-                if hm == 919: s["p919"] = pct
+                if hm <= 916 and "p915" not in s:
+                    s["p915"] = pct
+                if hm == 919:
+                    s["p919"] = pct
                 if hm >= 920 and "p920" not in s:
                     s["p920"] = pct
                     base = s.get("p919", s.get("p915", pct))
-                    if pct - base <= -2.0 and can_alert(f"auc_dump_{today_str}_{code}", 3600):
+                    if pct - base <= -2.0 and is_cooldown_ready(daily_state, f"auc_dump_{code}", 3600):
                         alerts.append(f"- **{nm}**：09:20 竞价回落（{base:+.2f}% -> {pct:+.2f}%）")
-                if 921 <= hm <= 924 and "p920" in s and pct - s["p920"] >= 2.0 and can_alert(f"auc_rush_{today_str}_{code}", 3600):
+                        mark_alert_sent(daily_state, f"auc_dump_{code}")
+                if 921 <= hm <= 924 and "p920" in s and pct - s["p920"] >= 2.0 and is_cooldown_ready(daily_state, f"auc_rush_{code}", 3600):
                     alerts.append(f"- **{nm}**：09:20 后竞价走高（{s['p920']:+.2f}% -> {pct:+.2f}%）")
+                    mark_alert_sent(daily_state, f"auc_rush_{code}")
             if alerts:
                 push_wechat(f"【竞价异动】({now.strftime('%H:%M:%S')})", "\n".join(alerts))
-            time.sleep(15); continue
+            time.sleep(15)
+            continue
 
+        # 固定节点 1：09:25 ~ 09:35 竞价落定 & 开盘策略（仅推送成功才标 opening_sent）
         ready_holds = sum(1 for h in HOLDINGS if quotes.get(h["tx_code"], {}).get("open", 0) > 0)
-        if 925 <= hm <= 935 and opening_sent_date != today_str and ready_holds >= max(1, len(HOLDINGS) - 1):
+        if 925 <= hm <= 935 and (not daily_state.get("opening_sent")) and ready_holds >= max(1, len(HOLDINGS) - 1):
             us_cache = fetch_us_overnight()
-            lines = [f"**隔夜美股**：" + (" / ".join(f"{k} {v:+.2f}%" for k, v in us_cache.items()) or "暂无"), "\n### 一、固定持仓 09:30 开盘策略"]
+            lines = [
+                f"**隔夜美股**：" + (" / ".join(f"{k} {v:+.2f}%" for k, v in us_cache.items()) or "暂无"),
+                f"**账户仓位**：总持仓约 **{total_pos:.0f}%** / 现金约 **{cash_pct:.0f}%**",
+                "\n### 一、固定持仓 09:30 开盘策略（MA55多周期 + 仓位建议）",
+            ]
             for h in HOLDINGS:
-                q = quotes.get(h["tx_code"])
-                if not q or q["open"] <= 0: continue
+                code = h["tx_code"]
+                q = quotes.get(code)
+                if not q or q["open"] <= 0:
+                    continue
+                pw = pos_weights.get(code, 0.0)
                 us_vals = [us_cache[u] for u in h["us_pair"] if u in us_cache]
                 us_avg = sum(us_vals) / len(us_vals) if us_vals else 0.0
-                gap, traj = q["gap_pct"], describe_auction(auction_snap.get(h["tx_code"], {}), q["gap_pct"])
-                if gap >= h["rev_t_gap"]: adv = "**高开较多 -> 开盘冲高反T（先高抛后低接）**"
-                elif us_avg >= 2.0 and 1.0 <= gap < h["rev_t_gap"]: adv = "**美股催化温和跳空 -> 持股观察**"
-                elif gap <= -1.5: adv = "**大幅低开 -> 历史有反弹倾向，看承接做正T（须服从风控）**"
-                else: adv = "平开/小波动 -> 沿分时均价观察"
-                lines.append(f"- **{h['name']}**：开盘 {q['open']:.3f}（{gap:+.2f}%）｜{traj}\n  操作：{adv}")
-
-            lines.append("\n### 二、推荐股 09:30 准入判定")
-            for w in watchlist:
-                code, tag, q = w["tx_code"], w.get("tag", ""), quotes.get(w["tx_code"])
-                state = evaluate_watch_gate(w, q)
-                watch_state[code] = "WATCH_ONLY" if state == "PENDING" else state
-                if not q or q["open"] <= 0:
-                    lines.append(f"- **{w['name']}**（{tag}）：未开盘｜判定：**WATCH_ONLY**")
-                    continue
                 gap, traj = q["gap_pct"], describe_auction(auction_snap.get(code, {}), q["gap_pct"])
-                lines.append(f"- **{w['name']}**（{tag}）：开盘 {q['open']:.2f}（{gap:+.2f}%）｜{traj}\n  判定：**{watch_state[code]}**")
+                b = trend_baselines.get(code) or wl_trend_map.get(code) or {}
+                t_state = b.get("state", "未知")
+                allow_pos_t = bool(b.get("allow_pos_t", False))
+                scale = (q["prev_close"] / b["close"]) if (b.get("close", 0) > 0) else 0.0
+                ma_note = ""
+                if scale > 0 and b.get("d_ma55_hfq", 0) > 0:
+                    d_ma_live = b["d_ma55_hfq"] * scale
+                    m60_ma_live = b["m60_ma55_hfq"] * scale if b.get("m60_ma55_hfq", 0) > 0 else 0.0
+                    ma_note = f"｜日MA55 {d_ma_live:.3f} / 60mMA55 {m60_ma_live:.3f}"
 
-            sec_rank = sorted([(quotes[sc]["gap_pct"], nm) for sc, nm in SECTORS if sc in quotes and quotes[sc]["open"] > 0], reverse=True)
+                cut_half = max(3.0, round(pw / 2.0))
+                cut_third = max(3.0, round(pw / 3.0))
+                if not allow_pos_t and t_state != "未知":
+                    if gap >= h["rev_t_gap"]:
+                        adv = f"**{t_state} + 高开 -> 借冲高反T减仓 {cut_third:.0f}%~{cut_half:.0f}%（已屏蔽常规正T）**"
+                    else:
+                        adv = f"**{t_state} -> 防守观望，反抽减仓 {cut_third:.0f}%；若博B反严格 ≤5% 且设硬止损**"
+                else:
+                    if gap >= h["rev_t_gap"]:
+                        adv = f"**高开较多 -> 冲高反T先卖 {cut_third:.0f}% 再低接**"
+                    elif us_avg >= 2.0 and 1.0 <= gap < h["rev_t_gap"]:
+                        adv = f"**美股催化温和跳空 -> 持现有 {pw:.0f}% 仓观察**"
+                    elif gap <= -1.5:
+                        adv = "**多头低开 -> 看承接轻仓正T（5%~8%，服从风控）**"
+                    else:
+                        adv = f"平开/小波动 -> 沿分时均价观察（当前 {pw:.0f}% 仓）"
+                lines.append(
+                    f"- **{h['name']}**（{pw:.0f}%仓｜`{t_state}`{ma_note}）：开盘 {q['open']:.3f}（{gap:+.2f}%）｜{traj}\n  操作：{adv}"
+                )
+
+            lines.append("\n### 二、实盘观察池 09:30 准入判定")
+            if not watchlist or not wl_fresh:
+                lines.append("- 今日空仓观望（0 只新开仓标的）" if wl_fresh else f"- 观察池已过期({wl_reason})，自动锁定空仓")
+            else:
+                for w in watchlist:
+                    code, tag, q = w["tx_code"], w.get("tag", ""), quotes.get(w["tx_code"])
+                    tier_lbl = w.get("tier_label", tag)
+                    pos_s = w.get("suggested_pos", "建议首仓≤10%")
+                    state = evaluate_watch_gate(w, q)
+                    daily_state["watch_state"][code] = "WATCH_ONLY" if state == "PENDING" else state
+                    if not q or q["open"] <= 0:
+                        lines.append(f"- **{w['name']}**（{tier_lbl}）：未开盘｜判定：**WATCH_ONLY**")
+                        continue
+                    gap, traj = q["gap_pct"], describe_auction(auction_snap.get(code, {}), q["gap_pct"])
+                    lines.append(
+                        f"- **{w['name']}**（{tier_lbl}｜{pos_s}）：开盘 {q['open']:.2f}（{gap:+.2f}%）｜{traj}\n  判定：**{daily_state['watch_state'][code]}**"
+                    )
+
+            sec_rank = sorted(
+                [(quotes[sc]["gap_pct"], nm) for sc, nm in SECTORS if sc in quotes and quotes[sc]["open"] > 0],
+                reverse=True,
+            )
             if sec_rank:
                 lines.append("\n### 三、竞价领跑板块\n- " + "、".join(f"{n}({g:+.2f}%)" for g, n in sec_rank[:3]))
-            push_wechat(f"09:25竞价落定｜09:30开盘策略 ({today_str})", "\n".join(lines))
-            opening_sent_date = today_str
+            if push_wechat(f"09:25竞价落定｜09:30开盘策略 V3.4 ({today_str})", "\n".join(lines)):
+                daily_state["opening_sent"] = True
+                save_daily_state(daily_state)
 
         if hm < 930:
-            time.sleep(10); continue
-
-        # 每 3 分钟自动缓存刷新一次东财全市场短线情绪体温
-        sentiment = fetch_market_sentiment(today_str, cache_ttl=180)
-        sent_note = f"\n\n> 短线情绪：{sentiment['summary_line']}" if sentiment.get("available") else ""
+            time.sleep(10)
+            continue
 
         now_ts = time.time()
+        sentiment = fetch_market_sentiment(today_str, cache_ttl=180)
+        sent_note = f"\n\n> 短线情绪：{sentiment['summary_line']}" if sentiment.get("available") else ""
         delta5_map = {code: update_5m_momentum(code, q["pct"], now_ts) for code, q in quotes.items()}
 
+        # 雷达 1：国家队宽基 ETF 盘中放量监测
+        nt_radar = evaluate_national_team_radar(quotes, etf_avg20, now)
+        if nt_radar.get("triggered"):
+            push_with_cooldown(
+                daily_state,
+                "nt_etf_surge",
+                f"【国家队ETF放量雷达】同时点 {nt_radar['pool_mult']:.2f}x",
+                f"{nt_radar['summary']}\n说明：核心宽基放量代表大资金托底活跃，可作为左侧安全垫参考，右侧仍以 60m/15m MA55 企稳为准。{sent_note}",
+                cooldown=2400,
+            )
+
+        # 雷达 2：财联社政策/主线关键词快报（每 3 分钟轮询）
+        if now_ts - last_news_poll >= 180:
+            last_news_poll = now_ts
+            new_cls_id, cls_hits = fetch_cls_keyword_news(int(daily_state.get("cls_last_id", 0)))
+            if new_cls_id != daily_state.get("cls_last_id", 0):
+                daily_state["cls_last_id"] = new_cls_id
+                save_daily_state(daily_state)
+            if cls_hits:
+                body = "\n".join(f"- `[{h['time']}]`（{'/'.join(h['keywords'])}）{h['text']}" for h in cls_hits[:3])
+                push_wechat(f"【财联社快报】命中 {len(cls_hits)} 条关键词", body)
+
+        # 雷达 3：狼大 NGA 盘中发言监控（每 3 分钟轮询，仅用本地 config.py 的 NGA_COOKIE）
+        if nga_cookie and (now_ts - last_nga_poll >= 180):
+            last_nga_poll = now_ts
+            new_pid, nga_posts, nga_status = fetch_nga_author_updates(nga_cookie, int(daily_state.get("nga_last_pid", 0)))
+            if nga_status == "AUTH_EXPIRED" and not daily_state.get("nga_auth_warned"):
+                if push_wechat("【NGA监控提醒】登录 Cookie 已失效", "请在本地 `config.py` 中更新 `NGA_COOKIE` 后即可恢复狼大盘中发言推送。"):
+                    daily_state["nga_auth_warned"] = True
+                    save_daily_state(daily_state)
+            elif nga_status == "OK":
+                if new_pid != daily_state.get("nga_last_pid", 0):
+                    daily_state["nga_last_pid"] = new_pid
+                    save_daily_state(daily_state)
+                for p in nga_posts[:3]:
+                    push_wechat(
+                        f"【狼大新发言】({p['postdate']})",
+                        f"{p['content']}\n\n[查看原帖楼层]({p['url']})",
+                    )
+
+        # 盘中 60m / 15m MA55 节点推演与趋势切换预警
+        is_60m_bar = (hm in BAR60_CLOSE_HM) and (hm not in daily_state["checked_60m"])
+        is_15m_bar = (hm in BAR15_CLOSE_HM) and (hm not in daily_state["checked_15m"])
+        if is_60m_bar or is_15m_bar:
+            for code, b in trend_baselines.items():
+                q = quotes.get(code)
+                st = live_trend_state.get(code)
+                if not q or not st or b.get("close", 0) <= 0:
+                    continue
+                scale = q["prev_close"] / b["close"]
+                d_ma_live = b["d_ma55_hfq"] * scale if b.get("d_ma55_hfq", 0) > 0 else 0.0
+                d_ok_now = (q["price"] > d_ma_live) if d_ma_live > 0 else False
+
+                m60_ma_live, m60_up = calc_live_ma55(st["m60_closes"], scale, q["price"])
+                m15_ma_live, m15_up = calc_live_ma55(st["m15_closes"], scale, q["price"])
+                m60_ok_now = bool(m60_ma_live > 0 and q["price"] > m60_ma_live and m60_up)
+                m15_ok_now = bool(m15_ma_live > 0 and q["price"] > m15_ma_live and m15_up)
+
+                if is_60m_bar and m60_ma_live > 0:
+                    st["m60_closes"].append(q["price"] / scale)
+                    st["below60_cnt"] = (st["below60_cnt"] + 1) if (q["price"] < m60_ma_live) else 0
+                if is_15m_bar and m15_ma_live > 0:
+                    st["m15_closes"].append(q["price"] / scale)
+
+                prev_state, prev_c, prev_d = st["state"], st["c_sig"], st["d_sig"]
+                new_state = classify_four_states(d_ok_now, m60_ok_now, m15_ok_now)
+                new_c = "HOLD" if (d_ok_now and m60_ok_now) else "CASH"
+                new_d = "HOLD" if (d_ok_now and m60_ok_now and m15_ok_now) else "CASH"
+                st.update({
+                    "state": new_state, "c_sig": new_c, "d_sig": new_d,
+                    "allow_pos_t": new_state in ("趋势持有/共振", "趋势持有(短调)"),
+                })
+
+                pw = pos_weights.get(code, 0.0)
+                if prev_c == "HOLD" and (st["below60_cnt"] >= 2 or not d_ok_now):
+                    reason = "跌破日线MA55" if not d_ok_now else f"连续{st['below60_cnt']}根60m跌破60m MA55"
+                    cut_txt = f"建议立即减仓 {max(5.0, round(pw/2.0)):.0f}%（约当前 {pw:.0f}% 持仓的一半）或清仓" if pw > 0 else "观察防守"
+                    if push_with_cooldown(
+                        daily_state, f"ma55_break_{code}",
+                        f"【MA55破位防守】{b['name']} {q['pct']:+.2f}%",
+                        f"现价 **{q['price']:.3f}**，触发 **{reason}**（日MA55 {d_ma_live:.3f}｜60mMA55 {m60_ma_live:.3f}）。\n"
+                        f"状态：`{prev_state}` -> **`{new_state}`**｜**仓位建议**：{cut_txt}。{sent_note}",
+                        cooldown=3600,
+                    ):
+                        log_signal("MA55_BREAK", code, b["name"], q["price"], q["vwap"], q["pct"], reason)
+                elif prev_d != "HOLD" and new_d == "HOLD":
+                    add_txt = f"当前 {pw:.0f}% 仓可恢复持股/5%~8%滚动做T" if pw > 0 else "可按波段计划观察"
+                    if push_with_cooldown(
+                        daily_state, f"ma55_res_{code}",
+                        f"【MA55多周期共振】{b['name']} {q['pct']:+.2f}%",
+                        f"现价 **{q['price']:.3f}**，日({d_ma_live:.3f}) + 60m({m60_ma_live:.3f}) + 15m({m15_ma_live:.3f}) 三级均线全部多头。\n"
+                        f"状态：`{prev_state}` -> **`{new_state}`**｜**仓位建议**：{add_txt}。{sent_note}",
+                        cooldown=3600,
+                    ):
+                        log_signal("MA55_RESONANCE", code, b["name"], q["price"], q["vwap"], q["pct"], f"{prev_state}->{new_state}")
+
+            if is_60m_bar:
+                daily_state["checked_60m"].append(hm)
+            if is_15m_bar:
+                daily_state["checked_15m"].append(hm)
+            save_daily_state(daily_state)
+
+        # 固定节点 2：11:30 午间复盘
+        if 1129 <= hm <= 1131 and (not daily_state.get("midday_sent")):
+            h_lines = []
+            for h in HOLDINGS:
+                code = h["tx_code"]
+                q = quotes.get(code)
+                if not q:
+                    continue
+                st = live_trend_state.get(code) or wl_trend_map.get(code) or {}
+                pw = pos_weights.get(code, 0.0)
+                h_lines.append(
+                    f"- **{h['name']}**（{pw:.0f}%仓）：{q['price']:.3f}（{q['pct']:+.2f}%）｜均价偏离 {q['vwap_dev']:+.2f}%｜MA55：`{st.get('state', '未知')}`"
+                )
+            body = "\n".join([
+                f"**国家队宽基雷达**：{nt_radar['summary']}",
+                f"**短线情绪**：{sentiment['summary_line']}",
+                "\n### 固定持仓午盘体检",
+                "\n".join(h_lines),
+            ])
+            if push_wechat(f"11:30午间复盘 V3.4 ({today_str})", body):
+                daily_state["midday_sent"] = True
+                save_daily_state(daily_state)
+
+        # 固定节点 3：14:40 尾盘隔夜持仓风控评估
+        if 1440 <= hm <= 1444 and (not daily_state.get("preclose_sent")):
+            h_lines = []
+            for h in HOLDINGS:
+                code = h["tx_code"]
+                q = quotes.get(code)
+                if not q:
+                    continue
+                st = live_trend_state.get(code) or wl_trend_map.get(code) or {}
+                pw = pos_weights.get(code, 0.0)
+                t_state = st.get("state", "未知")
+                risk_tag = "【今日已触发风控锁定】" if daily_state["holding_state"].get(code) == "RISK_BLOCK" else ""
+                adv = (
+                    f"防守减仓 {max(5.0, round(pw/3.0)):.0f}%"
+                    if (not st.get("allow_pos_t", False) and q["pct"] < 0)
+                    else "按现仓持有/收盘等日线确认"
+                )
+                h_lines.append(
+                    f"- **{h['name']}**（{pw:.0f}%仓）：{q['price']:.3f}（{q['pct']:+.2f}%）｜`{t_state}` {risk_tag}｜尾盘建议：{adv}"
+                )
+            body = "\n".join([
+                f"**账户总仓位**：约 **{total_pos:.0f}%** / 现金约 **{cash_pct:.0f}%**",
+                f"**国家队宽基雷达**：{nt_radar['summary']}",
+                f"**短线情绪**：{sentiment['summary_line']}",
+                "\n### 14:40 尾盘隔夜风控评估",
+                "\n".join(h_lines),
+            ])
+            if push_wechat(f"14:40尾盘隔夜风控评估 V3.4 ({today_str})", body):
+                daily_state["preclose_sent"] = True
+                save_daily_state(daily_state)
+
+        # 板块脉冲监控
         sec_status, hot_moves = [], []
         for sc, nm in SECTORS:
             sq = quotes.get(sc)
-            if not sq: continue
+            if not sq:
+                continue
             d5 = delta5_map.get(sc, 0.0)
             sec_status.append((sq["pct"], d5, nm))
             if d5 >= 0.85 and sq["vwap_valid"] and sq["vwap_dev"] >= 0.45 and sq["pct"] >= 0.8:
                 hot_moves.append((d5, nm, sq["pct"]))
-        if hot_moves and can_alert("sector_pulse", 1200):
-            sec_status.sort(reverse=True); hot_moves.sort(reverse=True)
-            push_wechat(f"【板块脉冲】{hot_moves[0][1]} {hot_moves[0][2]:+.2f}%", f"5分钟急拉：{'；'.join(f'**{n}**({d:+.2f}%)' for d, n, _ in hot_moves[:3])}\n\n领涨：{'、'.join(f'{n}({p:+.2f}%)' for p, _, n in sec_status[:3])}{sent_note}")
+        if hot_moves:
+            sec_status.sort(reverse=True)
+            hot_moves.sort(reverse=True)
+            push_with_cooldown(
+                daily_state, "sector_pulse",
+                f"【板块脉冲】{hot_moves[0][1]} {hot_moves[0][2]:+.2f}%",
+                f"5分钟急拉：{'；'.join(f'**{n}**({d:+.2f}%)' for d, n, _ in hot_moves[:3])}\n\n"
+                f"领涨：{'、'.join(f'{n}({p:+.2f}%)' for p, _, n in sec_status[:3])}{sent_note}",
+                cooldown=1200,
+            )
 
+        # 固定持仓风控 + 两级权限做T（必带具体仓位建议）
         for h in HOLDINGS:
             code, name, q = h["tx_code"], h["name"], quotes.get(h["tx_code"])
-            if not q: continue
-            if q["pct"] <= h["stop_pct"]:
-                holding_state[code] = "RISK_BLOCK"
-                if can_alert(f"hold_{code}_stop"):
-                    log_signal("RISK_STOP", code, name, q["price"], q["vwap"], q["pct"], f"跌破{h['stop_pct']}%")
-                    push_wechat(f"【持仓风控】{name} {q['pct']:+.2f}%", f"现价 **{q['price']:.3f}**，已锁定当日 **RISK_BLOCK**（暂停普通做T低吸提醒）。{sent_note}")
+            if not q:
                 continue
-            if holding_state.get(code) == "RISK_BLOCK" or not q["vwap_valid"]: continue
-            if q["vwap_dev"] >= h["rev_t_vwap"] and q["pct"] >= 2.0 and can_alert(f"hold_{code}_rev_t"):
-                weak_hint = "（当前市场封板率偏低，冲高更宜果断高抛）" if (sentiment.get("available") and not sentiment.get("relay_friendly")) else ""
-                log_signal("REV_T_SELL", code, name, q["price"], q["vwap"], q["pct"], f"VWAP偏离{q['vwap_dev']:+.2f}%")
-                push_wechat(f"【反T高抛】{name} {q['pct']:+.2f}%", f"现价 **{q['price']:.3f}**，高于均价 {q['vwap']:.3f} 达 **{q['vwap_dev']:+.2f}%**（先卖后买）。{weak_hint}{sent_note}")
-            elif q["vwap_dev"] <= h["pos_t_vwap"] and q["pct"] <= -1.5 and can_alert(f"hold_{code}_pos_t"):
-                log_signal("POS_T_BUY", code, name, q["price"], q["vwap"], q["pct"], f"VWAP偏离{q['vwap_dev']:+.2f}%")
-                push_wechat(f"【正T低吸】{name} {q['pct']:+.2f}%", f"现价 **{q['price']:.3f}**，低于均价 {q['vwap']:.3f} 达 **{q['vwap_dev']:+.2f}%**（先买后卖）。{sent_note}")
+            pw = pos_weights.get(code, 0.0)
+            st = live_trend_state.get(code) or wl_trend_map.get(code) or {}
+            t_state = st.get("state", "未知")
+            allow_pos_t = bool(st.get("allow_pos_t", True))
 
-        if hm <= 1445:
+            if q["pct"] <= h["stop_pct"]:
+                daily_state["holding_state"][code] = "RISK_BLOCK"
+                save_daily_state(daily_state)
+                cut_amt = max(5.0, round(pw / 2.0))
+                if push_with_cooldown(
+                    daily_state, f"hold_{code}_stop",
+                    f"【持仓风控·卖出预警】{name} {q['pct']:+.2f}%",
+                    f"现价 **{q['price']:.3f}**（当前约 **{pw:.0f}%** 仓｜MA55：`{t_state}`），跌破当日风控线 {h['stop_pct']}%。\n"
+                    f"**仓位建议**：已锁定当日 **RISK_BLOCK**（停止低吸），建议果断减仓 **{cut_amt:.0f}%**（约一半持仓）保护本金。{sent_note}",
+                ):
+                    log_signal("RISK_STOP", code, name, q["price"], q["vwap"], q["pct"], f"跌破{h['stop_pct']}%|{t_state}")
+                continue
+
+            if daily_state["holding_state"].get(code) == "RISK_BLOCK" or not q["vwap_valid"]:
+                continue
+
+            if q["vwap_dev"] >= h["rev_t_vwap"] and q["pct"] >= 2.0:
+                sell_pct = max(3.0, round(pw / (2.0 if not allow_pos_t else 3.0)))
+                def_hint = (
+                    f"当前处于 `{t_state}`，借冲高果断反T/减仓 **{sell_pct:.0f}%**（约现有 {pw:.0f}% 仓的一半），不急着接回。"
+                    if not allow_pos_t
+                    else f"建议先高抛 **{sell_pct:.0f}%**（约现有 {pw:.0f}% 仓的 1/3），回踩均价 {q['vwap']:.3f} 再考虑接回。"
+                )
+                if push_with_cooldown(
+                    daily_state, f"hold_{code}_rev_t",
+                    f"【反T高抛·卖{sell_pct:.0f}%】{name} {q['pct']:+.2f}%",
+                    f"现价 **{q['price']:.3f}**，高于均价 {q['vwap']:.3f} 达 **{q['vwap_dev']:+.2f}%**。\n"
+                    f"**仓位建议**：{def_hint}{sent_note}",
+                ):
+                    log_signal("REV_T_SELL", code, name, q["price"], q["vwap"], q["pct"], f"VWAP{q['vwap_dev']:+.2f}%|卖{sell_pct:.0f}%")
+
+            elif q["vwap_dev"] <= h["pos_t_vwap"] and q["pct"] <= -1.5:
+                if allow_pos_t:
+                    buy_pct = min(8.0, max(5.0, round(pw / 4.0)))
+                    if push_with_cooldown(
+                        daily_state, f"hold_{code}_pos_t",
+                        f"【正T低吸·买{buy_pct:.0f}%】{name} {q['pct']:+.2f}%",
+                        f"现价 **{q['price']:.3f}**（当前 {pw:.0f}% 仓｜MA55：`{t_state}`），低于均价 {q['vwap']:.3f} 达 **{q['vwap_dev']:+.2f}%**。\n"
+                        f"**仓位建议**：趋势多头支持正T，建议低吸 **{buy_pct:.0f}%** 总资金，反抽均价附近兑现。{sent_note}",
+                    ):
+                        log_signal("POS_T_BUY", code, name, q["price"], q["vwap"], q["pct"], f"VWAP{q['vwap_dev']:+.2f}%|买{buy_pct:.0f}%")
+                elif q["pct"] <= -2.2 and q["price"] > q["low"] * 1.003:
+                    # 趋势结束/防守态下的两级隔离：不发普通正T，只发严格限仓的逆势B反试探
+                    probe_pct = min(5.0, max(3.0, round(cash_pct / 4.0))) if cash_pct >= 3 else 0.0
+                    pos_line = (
+                        f"严格轻仓试探 **≤ {probe_pct:.0f}%** 总资金（仅限日内T+0，反抽均价 {q['vwap']:.3f} 即走；跌破日低 {q['low']:.3f} 或 {h['stop_pct']}% 立刻硬止损，绝不变补仓）"
+                        if probe_pct > 0
+                        else "当前可用现金不足，仅观望不加仓"
+                    )
+                    if push_with_cooldown(
+                        daily_state, f"hold_{code}_rebound_probe",
+                        f"【逆势B反试探·限≤5%】{name} {q['pct']:+.2f}%",
+                        f"现价 **{q['price']:.3f}**（当前 {pw:.0f}% 仓｜MA55：`{t_state}`，常规正T已屏蔽）。\n"
+                        f"**仓位建议**：{pos_line}。{sent_note}",
+                        cooldown=1800,
+                    ):
+                        log_signal("REBOUND_PROBE", code, name, q["price"], q["vwap"], q["pct"], f"{t_state}|限{probe_pct:.0f}%")
+
+        # 实盘观察池分类买点监控（仅在观察池未过期时执行，必带仓位建议）
+        if wl_fresh and hm <= 1445:
             for w in watchlist:
-                code, name, tag = w["tx_code"], w["name"], w.get("tag", "")
+                code, name = w["tx_code"], w["name"]
+                tag, tier = w.get("tag", ""), w.get("tier", "")
+                tier_lbl = w.get("tier_label", tag)
+                pos_s = w.get("suggested_pos", "建议首仓≤10%")
                 q = quotes.get(code)
-                # P0 修复：默认禁止放行；若盘中晚启动错过 09:25，自动用当日真实开盘价补评准入
-                if code not in watch_state:
-                    state = evaluate_watch_gate(w, q)
-                    if state != "PENDING":
-                        watch_state[code] = state
-                        print(f"[{now.strftime('%H:%M:%S')}] 补评准入 {name}({tag}): open_gap={q['gap_pct']:+.2f}% -> {state}", flush=True)
-                if watch_state.get(code, "PENDING") != "ALLOW_BUY":
+                if code not in daily_state["watch_state"]:
+                    st_gate = evaluate_watch_gate(w, q, sentiment)
+                    if st_gate != "PENDING":
+                        daily_state["watch_state"][code] = st_gate
+                        save_daily_state(daily_state)
+                        print(f"[{now.strftime('%H:%M:%S')}] 补评准入 {name}({tier_lbl}): open_gap={q['gap_pct']:+.2f}% -> {st_gate}", flush=True)
+                if daily_state["watch_state"].get(code, "PENDING") != "ALLOW_BUY":
                     continue
-                if not q or not q["vwap_valid"]: continue
+                if not q or not q["vwap_valid"]:
+                    continue
+
+                is_dragon = tier in ("DRAGON_2B", "DRAGON_1B", "CLEAN_FIRST_BOARD") or ("擒龙" in tag)
+                if is_dragon and sentiment.get("available") and not sentiment.get("relay_friendly"):
+                    continue
+
                 d5 = delta5_map.get(code, 0.0)
+                prefix = "擒龙买点" if is_dragon else "波段买点"
                 if (-1.5 <= q["pct"] <= 3.8) and (-0.5 <= q["vwap_dev"] <= 0.6) and (q["price"] > q["low"] * 1.005) and (hm >= 940):
-                    if can_alert(f"buy_{code}_pullback", 1800):
-                        log_signal("OPEN_PULLBACK", code, name, q["price"], q["vwap"], q["pct"], tag)
-                        push_wechat(f"【可开仓·低吸】{name} {q['pct']:+.2f}%", f"{tag}｜现价 **{q['price']:.2f}**，回踩均价 {q['vwap']:.2f} 企稳，低点 {q['low']:.2f} 防守。{sent_note}")
-                elif (2.0 <= q["pct"] <= 5.8) and (0.8 <= q["vwap_dev"] <= 2.8) and (d5 >= 1.2):
-                    if can_alert(f"buy_{code}_breakout", 1800):
-                        log_signal("OPEN_BREAKOUT", code, name, q["price"], q["vwap"], q["pct"], f"{tag}|5m{d5:+.2f}%")
-                        push_wechat(f"【可开仓·点火】{name} {q['pct']:+.2f}%", f"{tag}｜5分钟急拉 **{d5:+.2f}%**，站稳均价 {q['vwap']:.2f}，防守看均价。{sent_note}")
+                    if push_with_cooldown(
+                        daily_state, f"buy_{code}_pullback",
+                        f"【{prefix}·低吸买入】{name} {q['pct']:+.2f}%",
+                        f"{tier_lbl}（{tag}）｜现价 **{q['price']:.2f}**，回踩均价 {q['vwap']:.2f} 企稳，低点 {q['low']:.2f} 防守。\n"
+                        f"**仓位建议**：{pos_s}（当前总仓位约 {total_pos:.0f}%，硬止损设在当日低点下 1.5%）。{sent_note}",
+                        cooldown=1800,
+                    ):
+                        log_signal("OPEN_PULLBACK", code, name, q["price"], q["vwap"], q["pct"], f"{tier_lbl}|{pos_s}")
+                elif (2.0 <= q["pct"] <= 6.2) and (0.8 <= q["vwap_dev"] <= 2.8) and (d5 >= 1.2):
+                    if push_with_cooldown(
+                        daily_state, f"buy_{code}_breakout",
+                        f"【{prefix}·点火买入】{name} {q['pct']:+.2f}%",
+                        f"{tier_lbl}（{tag}）｜5分钟急拉 **{d5:+.2f}%**，站稳均价 {q['vwap']:.2f}，防守看均价。\n"
+                        f"**仓位建议**：{pos_s}（当前总仓位约 {total_pos:.0f}%，跌破分时均价止损）。{sent_note}",
+                        cooldown=1800,
+                    ):
+                        log_signal("OPEN_BREAKOUT", code, name, q["price"], q["vwap"], q["pct"], f"{tier_lbl}|{pos_s}")
 
         time.sleep(POLL_SECONDS)
+
+
+def main() -> None:
+    if not acquire_single_instance_lock():
+        return
+    try:
+        run_monitor_loop()
+    except KeyboardInterrupt:
+        print("[手动停止] 分钟级盯盘已退出。", flush=True)
+    except Exception:
+        tb = traceback.format_exc()
+        print(f"[严重异常退出]\n{tb}", flush=True)
+        push_wechat("【盯盘异常退出告警】", f"盘中监控程序发生未捕获异常并已停止，请尽快检查并重启：\n\n```\n{tb[-600:]}\n```")
+        sys.exit(1)
 
 
 if __name__ == "__main__":

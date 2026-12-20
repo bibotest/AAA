@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-四套锁定对照模型回测 + 每日收盘前瞻状态记录器（Model A/B/C/D）
+四套锁定对照模型回测 + 每日收盘前瞻状态记录器 + 实盘多周期 MA55 引擎（Model A/B/C/D）
 
 锁定规则（不做无限参数优化）：
   - 模型 A（日线 MA60 基准）：收盘 > MA60 次日开盘进，<= MA60 次日开盘出。
@@ -14,8 +14,9 @@
       退出仍由 60m MA55 / 日线 MA55 主导，防止 15m 杂波洗出主升浪。
 
 用法：
-  python trend_model_lab.py --backtest   # 跑四套模型同口径历史对照
-  python trend_model_lab.py --forward    # 计算最新四态判定并追加写入 model_forward_log.csv
+  python trend_model_lab.py              # 同时跑历史对照与前瞻记录
+  python trend_model_lab.py --backtest   # 仅跑四套模型同口径历史对照
+  python trend_model_lab.py --forward    # 仅计算最新四态判定并追加写入 model_forward_log.csv
 """
 from __future__ import annotations
 
@@ -46,13 +47,21 @@ TARGETS = [
 ]
 
 
+def to_tx_code(sym: str) -> str:
+    code, exch = sym.split(".")
+    return exch.lower() + code
+
+
 def load_daily(conn: sqlite3.Connection, sym: str, is_etf: bool) -> pd.DataFrame:
     table = "etf_daily_bars" if is_etf else "daily_bars"
-    df = pd.read_sql_query(
-        f"SELECT trade_date, open, high, low, close, volume FROM {table} WHERE symbol=? ORDER BY trade_date",
-        conn,
-        params=(sym,),
-    )
+    try:
+        df = pd.read_sql_query(
+            f"SELECT trade_date, open, high, low, close, volume FROM {table} WHERE symbol=? ORDER BY trade_date",
+            conn,
+            params=(sym,),
+        )
+    except Exception:
+        return pd.DataFrame()
     if df.empty:
         return df
     df["ma55"] = df["close"].rolling(55).mean()
@@ -64,11 +73,14 @@ def load_daily(conn: sqlite3.Connection, sym: str, is_etf: bool) -> pd.DataFrame
 
 
 def load_minutes(conn: sqlite3.Connection, sym: str, period: str) -> pd.DataFrame:
-    df = pd.read_sql_query(
-        "SELECT bar_time, trade_date, open, high, low, close, volume FROM minute_bars WHERE symbol=? AND period=? ORDER BY bar_time",
-        conn,
-        params=(sym, period),
-    )
+    try:
+        df = pd.read_sql_query(
+            "SELECT bar_time, trade_date, open, high, low, close, volume FROM minute_bars WHERE symbol=? AND period=? ORDER BY bar_time",
+            conn,
+            params=(sym, period),
+        )
+    except Exception:
+        return pd.DataFrame()
     if df.empty:
         return df
     df["ma55"] = df["close"].rolling(55).mean()
@@ -121,7 +133,6 @@ def eval_multi_tf_model(
     """严格无未来函数：每根 60m K 线仅使用前一交易日已知日线 MA55 及已完成分钟 MA55，在下一根开盘成交。"""
     if df_d.empty or df_60.empty:
         return 0.0, 0.0, 0, 0.0
-    # 前一交易日日线状态（避免盘中偷看当日日线收盘）
     d_prev = df_d[["trade_date", "close", "ma55"]].copy()
     d_prev["prev_d_above"] = (d_prev["close"] > d_prev["ma55"]).shift(1)
     d_map = dict(zip(d_prev["trade_date"], d_prev["prev_d_above"]))
@@ -166,7 +177,6 @@ def eval_multi_tf_model(
                         trades += 1
                         below_cnt = 0
                 else:
-                    # 连续 2 根 60m 跌破 60m MA55，或日线跌破 MA55 离场
                     if (below_cnt >= 2 or (not d_ok)) and o > 0:
                         cash = shares * o * (1.0 - ONE_WAY_COST)
                         if o > entry_p * (1.0 + 2 * ONE_WAY_COST):
@@ -181,7 +191,6 @@ def eval_multi_tf_model(
     return ret, mdd, trades, win_rate
 
 
-
 def _donchian_current_state(df: pd.DataFrame) -> str:
     in_pos = False
     for cl, h20, l10 in zip(df["close"], df["h20"], df["l10"]):
@@ -192,6 +201,18 @@ def _donchian_current_state(df: pd.DataFrame) -> str:
         elif in_pos and cl < l10:
             in_pos = False
     return "HOLD" if in_pos else "CASH"
+
+
+def _trailing_below_count(df: pd.DataFrame) -> int:
+    cnt = 0
+    for cl, ma in zip(reversed(df["close"].tolist()), reversed(df["ma55"].tolist())):
+        if np.isnan(ma):
+            break
+        if float(cl) < float(ma):
+            cnt += 1
+        else:
+            break
+    return cnt
 
 
 def classify_four_states(d_ok: bool, m60_ok: bool, m15_ok: bool) -> str:
@@ -206,6 +227,69 @@ def classify_four_states(d_ok: bool, m60_ok: bool, m15_ok: bool) -> str:
     return "趋势结束(空仓)"
 
 
+def get_core_trend_snapshot(conn: sqlite3.Connection, include_tails: bool = False) -> list[dict]:
+    """供盘后选股与盘中监控统一调用的核心标的 MA55 多周期快照。"""
+    out: list[dict] = []
+    for sym, name, is_etf in TARGETS:
+        df_d = load_daily(conn, sym, is_etf)
+        df_60 = load_minutes(conn, sym, "60m")
+        df_15 = load_minutes(conn, sym, "15m")
+        if df_d.empty:
+            continue
+        ld = df_d.iloc[-1]
+        dt = str(ld["trade_date"])
+        cl = float(ld["close"])
+        ma55_d = float(ld["ma55"]) if not np.isnan(ld["ma55"]) else 0.0
+        ma60_d = float(ld["ma60"]) if not np.isnan(ld["ma60"]) else 0.0
+        d_ok = (cl > ma55_d) if ma55_d > 0 else False
+        a_sig = "HOLD" if (ma60_d > 0 and cl > ma60_d) else "CASH"
+        b_sig = _donchian_current_state(df_d)
+
+        m60_ok, m60_ma55, below60_cnt = False, 0.0, 0
+        if not df_60.empty and not np.isnan(df_60["ma55"].iloc[-1]):
+            l60 = df_60.iloc[-1]
+            m60_ma55 = float(l60["ma55"])
+            m60_ok = bool((float(l60["close"]) > m60_ma55) and bool(l60["ma55_up"]))
+            below60_cnt = _trailing_below_count(df_60)
+
+        m15_ok, m15_ma55 = False, 0.0
+        if not df_15.empty and not np.isnan(df_15["ma55"].iloc[-1]):
+            l15 = df_15.iloc[-1]
+            m15_ma55 = float(l15["ma55"])
+            m15_ok = bool((float(l15["close"]) > m15_ma55) and bool(l15["ma55_up"]))
+
+        c_sig = "HOLD" if (d_ok and m60_ok) else "CASH"
+        d_sig = "HOLD" if (d_ok and m60_ok and m15_ok) else "CASH"
+        state = classify_four_states(d_ok, m60_ok, m15_ok)
+
+        rec = {
+            "trade_date": dt,
+            "symbol": sym,
+            "tx_code": to_tx_code(sym),
+            "name": name,
+            "is_etf": is_etf,
+            "close": round(cl, 4),
+            "d_ma55_hfq": round(ma55_d, 4),
+            "m60_ma55_hfq": round(m60_ma55, 4),
+            "m15_ma55_hfq": round(m15_ma55, 4),
+            "below60_cnt": below60_cnt,
+            "state": state,
+            "model_A_ma60": a_sig,
+            "model_B_donchian": b_sig,
+            "model_C_d55_60m55": c_sig,
+            "model_D_3tf": d_sig,
+            "d_above_ma55": d_ok,
+            "m60_above_ma55": m60_ok,
+            "m15_above_ma55": m15_ok,
+            "allow_pos_t": state in ("趋势持有/共振", "趋势持有(短调)"),
+        }
+        if include_tails:
+            rec["m60_tail_closes"] = [float(x) for x in df_60["close"].tail(60).tolist()] if not df_60.empty else []
+            rec["m15_tail_closes"] = [float(x) for x in df_15["close"].tail(60).tolist()] if not df_15.empty else []
+        out.append(rec)
+    return out
+
+
 def run_backtest(conn: sqlite3.Connection) -> None:
     print("=== 四套锁定对照模型历史验证（单边 0.15% / 双边 0.30% 成本）===\n", flush=True)
     for sym, name, is_etf in TARGETS:
@@ -216,7 +300,6 @@ def run_backtest(conn: sqlite3.Connection) -> None:
             print(f"[{sym} {name}] 数据不足，请先运行 python sync_etf_and_minutes.py", flush=True)
             continue
 
-        # 60m 公共对比区间（跳前 55 根用于 MA55 预热）
         valid_60 = df_60.dropna(subset=["ma55"])
         start_60 = str(valid_60["trade_date"].iloc[0]) if not valid_60.empty else "2026-01-01"
         end_60 = str(df_60["trade_date"].iloc[-1])
@@ -236,63 +319,42 @@ def run_backtest(conn: sqlite3.Connection) -> None:
                 start_15 = str(valid_15["trade_date"].iloc[0])
                 r_c15 = eval_multi_tf_model(df_d, df_60, None, False, start_15)
                 r_d15 = eval_multi_tf_model(df_d, df_60, df_15, True, start_15)
-                print(f"  [15m 同窗口 {start_15}~{end_60}] C(双周期): {r_c15[0]:+6.2f}%/{r_c15[1]:+6.2f}%({r_c15[2]}次) | D(三级确认): {r_d15[0]:+6.2f}%/{r_d15[1]:+6.2f}%({r_d15[2]}次)")
+                print(
+                    f"  [15m 同窗口 {start_15}~{end_60}] C(双周期): {r_c15[0]:+6.2f}%/{r_c15[1]:+6.2f}%({r_c15[2]}次) | "
+                    f"D(三级确认): {r_d15[0]:+6.2f}%/{r_d15[1]:+6.2f}%({r_d15[2]}次)"
+                )
         print("", flush=True)
 
 
-def run_forward_log(conn: sqlite3.Connection) -> None:
+def run_forward_log(conn: sqlite3.Connection, quiet: bool = False) -> list[dict]:
+    snaps = get_core_trend_snapshot(conn, include_tails=False)
     rows_out = []
-    print("=== 四套锁定对照模型 · 最新收盘四态前瞻记录 ===\n", flush=True)
-    for sym, name, is_etf in TARGETS:
-        df_d = load_daily(conn, sym, is_etf)
-        df_60 = load_minutes(conn, sym, "60m")
-        df_15 = load_minutes(conn, sym, "15m")
-        if df_d.empty:
-            continue
-        ld = df_d.iloc[-1]
-        dt = str(ld["trade_date"])
-        cl = float(ld["close"])
-        ma55_d = float(ld["ma55"]) if not np.isnan(ld["ma55"]) else 0.0
-        ma60_d = float(ld["ma60"]) if not np.isnan(ld["ma60"]) else 0.0
-        d_ok = cl > ma55_d if ma55_d > 0 else False
-        a_sig = "HOLD" if (ma60_d > 0 and cl > ma60_d) else "CASH"
-        b_sig = _donchian_current_state(df_d)
-
-        m60_ok = False
-        if not df_60.empty and not np.isnan(df_60["ma55"].iloc[-1]):
-            l60 = df_60.iloc[-1]
-            m60_ok = bool((float(l60["close"]) > float(l60["ma55"])) and bool(l60["ma55_up"]))
-
-        m15_ok = False
-        if not df_15.empty and not np.isnan(df_15["ma55"].iloc[-1]):
-            l15 = df_15.iloc[-1]
-            m15_ok = bool((float(l15["close"]) > float(l15["ma55"])) and bool(l15["ma55_up"]))
-
-        c_sig = "HOLD" if (d_ok and m60_ok) else "CASH"
-        d_sig = "HOLD" if (d_ok and m60_ok and m15_ok) else "CASH"
-        state = classify_four_states(d_ok, m60_ok, m15_ok)
-
+    if not quiet:
+        print("=== 四套锁定对照模型 · 最新收盘四态前瞻记录 ===\n", flush=True)
+    for s in snaps:
         rec = {
-            "trade_date": dt,
-            "symbol": sym,
-            "name": name,
-            "close": f"{cl:.3f}",
-            "state": state,
-            "model_A_ma60": a_sig,
-            "model_B_donchian": b_sig,
-            "model_C_d55_60m55": c_sig,
-            "model_D_3tf": d_sig,
-            "d_above_ma55": "1" if d_ok else "0",
-            "m60_above_ma55": "1" if m60_ok else "0",
-            "m15_above_ma55": "1" if m15_ok else "0",
+            "trade_date": s["trade_date"],
+            "symbol": s["symbol"],
+            "name": s["name"],
+            "close": f"{s['close']:.3f}",
+            "state": s["state"],
+            "model_A_ma60": s["model_A_ma60"],
+            "model_B_donchian": s["model_B_donchian"],
+            "model_C_d55_60m55": s["model_C_d55_60m55"],
+            "model_D_3tf": s["model_D_3tf"],
+            "d_above_ma55": "1" if s["d_above_ma55"] else "0",
+            "m60_above_ma55": "1" if s["m60_above_ma55"] else "0",
+            "m15_above_ma55": "1" if s["m15_above_ma55"] else "0",
             "logged_at": datetime.now(BJ_TZ).strftime("%Y-%m-%d %H:%M:%S"),
         }
         rows_out.append(rec)
-        print(
-            f"  {sym} {name:6s} ({dt}) | 状态: {state:10s} | "
-            f"A(MA60)={a_sig:4s} B(唐奇安)={b_sig:4s} C(双周期)={c_sig:4s} D(三级)={d_sig:4s}",
-            flush=True,
-        )
+        if not quiet:
+            print(
+                f"  {s['symbol']} {s['name']:6s} ({s['trade_date']}) | 状态: {s['state']:10s} | "
+                f"A(MA60)={s['model_A_ma60']:4s} B(唐奇安)={s['model_B_donchian']:4s} "
+                f"C(双周期)={s['model_C_d55_60m55']:4s} D(三级)={s['model_D_3tf']:4s}",
+                flush=True,
+            )
 
     fields = [
         "trade_date", "symbol", "name", "close", "state",
@@ -314,7 +376,9 @@ def run_forward_log(conn: sqlite3.Connection) -> None:
         w.writeheader()
         for r in existing_rows:
             w.writerow({k: r.get(k, "") for k in fields})
-    print(f"\n[已记录] 新增 {added} 条前瞻记录 -> {FORWARD_CSV}", flush=True)
+    if not quiet:
+        print(f"\n[已记录] 新增 {added} 条前瞻记录 -> {FORWARD_CSV}", flush=True)
+    return snaps
 
 
 def main() -> None:
