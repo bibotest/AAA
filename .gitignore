@@ -1,10 +1,22 @@
 ﻿# 敏感密钥配置（绝对不要上传！）
 config.py
+.env
+.env.*
+.claude/settings.local.json
+credentials.json
+*.pem
+*.key
 
 # 本地 20 年大数据库与运行产物
 *.db
 *.db-wal
 *.db-shm
+*.db-journal
+*.sqlite*
+*.parquet
+/backups/
+/results/
+/backtest_results/
 *.log
 *.csv
 *.tmp
