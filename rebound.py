@@ -7,6 +7,10 @@ import pandas as pd
 
 VOLUME_MULTIPLE = 1.5
 OPEN_DIP_PCT = -1.0
+DIP_END_HM = 1030
+WEAK_DIP_PCT = -1.8
+WEAK_DIP_VWAP = -0.8
+WEAK_DIP_END_HM = 1400
 BAR_ENDS = (945, 1000, 1015, 1030, 1045, 1100, 1115, 1130,
             1315, 1330, 1345, 1400, 1415, 1430, 1445, 1500)
 
@@ -78,12 +82,16 @@ def volume_profile(daily: pd.DataFrame, bars: pd.DataFrame) -> dict[int, float]:
     return hands.cumsum(axis=1).mean().to_dict()
 
 
-def current_baseline(snapshot: dict, today: str) -> bool:
-    # 节假日没有可靠交易日历时宁可不发试验信号，不能把前几天的价格当作昨收。
-    prev = date.fromisoformat(today) - timedelta(days=1)
-    while prev.weekday() >= 5:
-        prev -= timedelta(days=1)
-    return (snapshot.get('trade_date') == prev.isoformat() and snapshot.get('close', 0) > 0
+def current_baseline(snapshot: dict, today: str, expected_prev_date: str | None = None) -> bool:
+    # 优先使用数据库上证上一有效交易日（兼容法定节假日）；未传入时退回工作日推导。
+    if expected_prev_date:
+        target_prev = expected_prev_date
+    else:
+        prev = date.fromisoformat(today) - timedelta(days=1)
+        while prev.weekday() >= 5:
+            prev -= timedelta(days=1)
+        target_prev = prev.isoformat()
+    return (snapshot.get('trade_date') == target_prev and snapshot.get('close', 0) > 0
             and bool(snapshot.get('structure')))
 
 
@@ -109,6 +117,15 @@ def live_event(snapshot: dict, q: dict, hm: int, locked: bool) -> tuple[str, str
         return '', ''
     if q['price'] > hi and hm in BAR_ENDS:
         return ('UP_VOLUME' if heavy else 'UP'), f'高于前10日高点 {hi:.3f}，{volume}，非反转确认'
-    if box['rebound'] and 930 <= hm < 945 and q['pct'] <= OPEN_DIP_PCT + 1e-9:
-        return 'DIP', f"{box['phase']}｜相对昨收 {q['pct']:+.2f}%（非 VWAP 偏离），仅记录有可卖旧仓的模拟正T，未验证、不下单"
+    if box['rebound'] and 930 <= hm <= DIP_END_HM and q['pct'] <= OPEN_DIP_PCT + 1e-9:
+        return 'DIP', f"{box['phase']}｜相对昨收 {q['pct']:+.2f}%（09:30–10:30窗口），仅记录有可卖旧仓的模拟正T，未验证、不下单"
+    if (
+        not box['rebound']
+        and 930 <= hm <= WEAK_DIP_END_HM
+        and q['pct'] <= WEAK_DIP_PCT + 1e-9
+        and q.get('vwap_dev', 0.0) <= WEAK_DIP_VWAP + 1e-9
+        and q.get('low', 0.0) > 0
+        and q['price'] > q['low'] * 1.002
+    ):
+        return 'DIP', f"{box['phase']}·深跌企稳｜跌幅 {q['pct']:+.2f}% / 偏离均价 {q.get('vwap_dev', 0.0):+.2f}%（已脱离日低），仅轻仓模拟观察，未验证、不下单"
     return '', ''

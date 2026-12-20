@@ -233,12 +233,22 @@ def _format_trend_item(s: dict, pos_pct: float) -> str:
     if box:
         volume = f"{box['volume_ratio']:.2f}×" if box['volume_ratio'] is not None else '未知'
         gap_txt += f"｜{box['phase']}｜日量/此前5日均量 {volume}"
+    cut_half = max(5.0, round(pos_pct / 2.0)) if pos_pct > 0 else 0
+    cut_third = max(5.0, round(pos_pct / 3.0)) if pos_pct > 0 else 0
     if not box:
         tag, hint = '结构数据不足', '等待数据补齐，不作低吸判断'
     elif box['broken']:
-        tag, hint = '结构破位', '收盘已破前10日低点，不等放量，暂停低吸观察'
+        tag = '结构破位'
+        hint = (
+            f"收盘已破前10日低点，暂停低吸；反抽无力建议防守减仓 {cut_third:.0f}%~{cut_half:.0f}% 防C杀"
+            if pos_pct > 0 else '收盘已破前10日低点，不等放量，暂停低吸观察'
+        )
     elif box['rebound']:
-        tag, hint = 'B反观察', '未确认反转；次日早盘仅模拟观察，不放开常规正T'
+        tag = 'B反观察'
+        hint = (
+            f"未确认反转；09:30–10:30 水下仅模拟观察（单次≤5%），反抽遇60m/日MA55可分批兑现 {cut_third:.0f}%"
+            if pos_pct > 0 else '未确认反转；次日早盘仅模拟观察，不放开常规正T'
+        )
     elif state == "趋势持有/共振":
         tag = "多周期共振"
         hint = "顺势持有，盘中可做T（单次5%~8%）" if pos_pct > 0 else "趋势走强，可择机回踩关注"
@@ -254,7 +264,10 @@ def _format_trend_item(s: dict, pos_pct: float) -> str:
         hint = "观察能否放量站稳日线MA55"
     else:
         tag = "中期趋势偏弱"
-        hint = "反弹未确认，观察区间方向；跌破前低无需等待放量"
+        hint = (
+            f"反弹未确认，反抽遇60m/日MA55可减仓 {cut_third:.0f}%；深跌企稳模拟观察限≤5%，破前低防C杀"
+            if pos_pct > 0 else "反弹未确认，观察区间方向；跌破前低无需等待放量"
+        )
 
     return (
         f"- **{s['name']}**（{pos_txt}｜`{tag}`）\n"

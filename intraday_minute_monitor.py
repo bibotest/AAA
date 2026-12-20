@@ -42,7 +42,7 @@ from market_radars import (
     fetch_nga_author_updates,
     load_etf_20d_avg_amount_yi,
 )
-from rebound import BAR_ENDS, OPEN_DIP_PCT, VOLUME_MULTIPLE, current_baseline, live_event, live_levels
+from rebound import BAR_ENDS, DIP_END_HM, OPEN_DIP_PCT, VOLUME_MULTIPLE, WEAK_DIP_PCT, current_baseline, live_event, live_levels
 from sentiment_pool import fetch_market_sentiment
 from trend_model_lab import classify_four_states, get_core_trend_snapshot
 
@@ -293,6 +293,21 @@ def blocked(state: dict, code: str) -> bool:
     return state['holding_state'].get(code) == 'RISK_BLOCK' or code in state.get('structure_locks', {})
 
 
+def latest_prev_trade_date(today_str: str) -> str | None:
+    """从本地 SQLite 查询上证上一有效交易日（兼容元旦/春节等法定节假日）。"""
+    if not os.path.exists(DB_PATH):
+        return None
+    try:
+        with closing(sqlite3.connect(Path(DB_PATH).resolve().as_uri() + '?mode=ro', uri=True)) as conn:
+            row = conn.execute(
+                "SELECT MAX(trade_date) FROM daily_bars WHERE symbol='000001.SH' AND trade_date < ?",
+                (today_str,),
+            ).fetchone()
+        return str(row[0]) if (row and row[0]) else None
+    except sqlite3.Error:
+        return None
+
+
 def quote_tick(q: dict, now: datetime) -> datetime | None:
     if q.get('quote_date') != now.strftime('%Y%m%d') or q.get('open', 0) <= 0:
         return None
@@ -303,14 +318,17 @@ def quote_tick(q: dict, now: datetime) -> datetime | None:
         tick = now.replace(hour=int(stamp[:2]), minute=int(stamp[2:4]), second=int(stamp[4:]), microsecond=0)
     except ValueError:
         return None
-    if not 0 <= (now - tick).total_seconds() <= 90:
+    # 允许本地与行情服务器存在小幅时钟偏差（-15s ~ +180s），避免慢 1 秒误判无效
+    if not -15 <= (now - tick).total_seconds() <= 180:
         return None
     hm = tick.hour * 100 + tick.minute
     return tick if 930 <= hm <= 1130 or 1300 <= hm <= 1500 else None
 
 
-def lock_structure(state: dict, code: str, base: dict, q: dict, *, opening: bool = False) -> None:
-    if not current_baseline(base, state['date']):
+def lock_structure(
+    state: dict, code: str, base: dict, q: dict, *, opening: bool = False, prev_td: str | None = None
+) -> None:
+    if not current_baseline(base, state['date'], prev_td):
         return
     lo, _ = live_levels(base, q)
     locks = state.setdefault('structure_locks', {})
@@ -328,14 +346,17 @@ def lock_structure(state: dict, code: str, base: dict, q: dict, *, opening: bool
     save_daily_state(state)
 
 
-def check_structure(state: dict, h: dict, base: dict, q: dict, tick: datetime, can_observe: bool) -> None:
-    """先锁风险再尝试推送。结构锁与固定跌幅风控独立，当天重启不解除。"""
+def check_structure(
+    state: dict, h: dict, base: dict, q: dict, tick: datetime, can_observe: bool,
+    *, prev_td: str | None = None, pos_pct: float | None = None, cash_pct: float | None = None,
+) -> None:
+    """先锁风险再尝试推送。结构锁与固定跌幅风控独立，当天重启不解除；全量附带仓位参考。"""
     code = h['tx_code']
-    if not current_baseline(base, state['date']):
+    if not current_baseline(base, state['date'], prev_td):
         return
     hm = tick.hour * 100 + tick.minute
     lo, _ = live_levels(base, q)
-    lock_structure(state, code, base, q)
+    lock_structure(state, code, base, q, prev_td=prev_td)
     locks = state['structure_locks']
     # 原有跌幅止损走独立的高优先级通道，不重复报试探信号。
     if q['pct'] <= h['stop_pct'] or state['holding_state'].get(code) == 'RISK_BLOCK':
@@ -348,6 +369,23 @@ def check_structure(state: dict, h: dict, base: dict, q: dict, tick: datetime, c
     if event == 'DIP' and (not can_observe or not q['vwap_valid'] or q['vol_hand'] <= 0
                            or q['low'] <= q['prev_close'] * (1 + h['stop_pct'] / 100)):
         return
+    pw = float(pos_pct) if pos_pct is not None else get_pos_weights().get(code, 0.0)
+    avail_cash = float(cash_pct) if cash_pct is not None else max(0.0, 100.0 - sum(get_pos_weights().values()))
+    cut_third = max(5.0, round(pw / 3.0)) if pw > 0 else 0
+    cut_half = max(5.0, round(pw / 2.0)) if pw > 0 else 0
+    probe_cap = min(5.0, max(3.0, round(avail_cash / 4.0))) if avail_cash >= 3 else 0.0
+    if event in ('BREAK', 'BREAK_VOLUME') and pw > 0:
+        pos_hint = f"｜仓位参考：当前约{pw:.0f}%仓，建议防守减仓 {cut_third:.0f}%~{cut_half:.0f}%（核对可卖底仓，不自动卖出）"
+    elif event == 'DIP':
+        pos_hint = (
+            f"｜仓位参考：当前约{pw:.0f}%仓，模拟正T严格限 ≤{probe_cap:.0f}% 总资金（跌破日低或 {h['stop_pct']:.0f}% 立刻放弃）"
+            if probe_cap > 0 else f"｜仓位参考：当前约{pw:.0f}%仓，可用现金不足仅观察"
+        )
+    elif event in ('UP', 'UP_VOLUME') and pw > 0:
+        pos_hint = f"｜仓位参考：当前约{pw:.0f}%仓，遇60m/日MA55压力可分批兑现 {cut_third:.0f}%"
+    else:
+        pos_hint = f"｜当前约{pw:.0f}%仓" if pw > 0 else ""
+
     labels = {'BREAK': '结构破位预警', 'BREAK_VOLUME': '结构破位·放量升级',
               'UP': '区间上破待确认', 'UP_VOLUME': '区间上破·放量候选', 'DIP': 'B反水下正T·模拟观察'}
     key = f'structure_{code}_{event}'
@@ -355,9 +393,10 @@ def check_structure(state: dict, h: dict, base: dict, q: dict, tick: datetime, c
         return
     if code in locks:
         note += '。当日暂停低吸及同标的新开仓提醒；不自动卖出。'
-    if push_wechat(f"【{labels[event]}】{h['name']} {q['pct']:+.2f}%", f"{tick:%H:%M} 现价 {q['price']:.3f}｜{note}"):
+    full_note = f"{note}{pos_hint}"
+    if push_wechat(f"【{labels[event]}】{h['name']} {q['pct']:+.2f}%", f"{tick:%H:%M} 现价 {q['price']:.3f}｜{full_note}"):
         mark_alert_sent(state, key)
-        log_signal('STRUCTURE_' + event, code, h['name'], q['price'], q['vwap'], q['pct'], note)
+        log_signal('STRUCTURE_' + event, code, h['name'], q['price'], q['vwap'], q['pct'], full_note)
 
 
 def fetch_a_quotes(tx_codes: list[str]) -> dict[str, dict]:
@@ -492,20 +531,29 @@ def premarket_context(today: str) -> tuple[str, str, dict]:
 
 def premarket_report(today: str, baselines: dict, *, preview: bool) -> tuple[str, str]:
     day, market, raw = premarket_context(today)
+    pos_weights = get_pos_weights()
+    total_pos = sum(pos_weights.values())
+    cash_pct = max(0.0, 100.0 - total_pos)
     data = read_watchlist()
     fresh = bool(day and day == data.get('generated_date') and any(
-        s.get('trade_date') == day and current_baseline(s, today) for s in baselines.values()))
-    title = f"{today} 盘前策略｜{'手动预览' if preview else '盯盘已启动'}"
-    sections = [f"**行情截至 {day or '未知'} 收盘** · 尚无今日竞价结论", market]
+        current_baseline(s, today, day) for s in baselines.values()))
+    title = f"{today[5:]} 盘前｜{'预览' if preview else '盯盘启动'}"
+    sections = [
+        f"**行情截至 {day or '未知'} 收盘**｜总仓位约 **{total_pos:.0f}%** / 现金 **{cash_pct:.0f}%**",
+        market,
+    ]
     if fresh:
         seal = data.get('seal_rate')
         mood = f'封板率 {seal:.1f}%' if data.get('relay_status') in ('FRIENDLY', 'UNFRIENDLY') and isinstance(seal, (int, float)) else '情绪未知'
         sections.append(f"上次扫描 {data.get('scanned_count', '未知')} 只｜{mood}｜恐慌雷达{'触发' if data.get('panic_active') else '未触发'}")
-    sections.append('### 固定持仓 · 结构与风险')
+    sections.append('### 固定持仓 · 结构与仓位')
     for h in HOLDINGS:
-        s = baselines.get(h['tx_code'], {})
-        if not day or s.get('trade_date') != day or not current_baseline(s, today):
-            sections.append(f"**{h['name']}**｜基线缺失或过期，暂停结构判断")
+        code = h['tx_code']
+        pw = pos_weights.get(code, 0.0)
+        cut_third = max(5.0, round(pw / 3.0)) if pw > 0 else 0
+        s = baselines.get(code, {})
+        if not day or not current_baseline(s, today, day):
+            sections.append(f"**{h['name']}**（约{pw:.0f}%仓）｜基线缺失或过期，暂停结构判断")
             continue
         box = s['structure']
         price = raw.get(s['symbol'])
@@ -513,9 +561,13 @@ def premarket_report(today: str, baselines: dict, *, preview: bool) -> tuple[str
         if price:
             lo, hi = live_levels(s, {'prev_close': price})
             prices = f'昨收 {price:.3f}｜10日区间 {lo:.3f}～{hi:.3f}'
-        action = '昨日破位，暂停低吸' if box['broken'] else (
-            '早盘水下仅模拟观察' if box['rebound'] else '常规正T条件满足' if s.get('allow_pos_t') else '普通正T暂停')
-        sections.append(f"**{h['name']}**｜{box['phase']}\n\n{prices}\n\n{action}｜日跌幅风控线 {h['stop_pct']:.1f}%")
+        action = (
+            f"昨日破位，暂停低吸（反抽无力防守减{cut_third:.0f}%）" if box['broken'] else
+            f"09:30–10:30水下模拟观察（限≤5%）｜遇压兑现{cut_third:.0f}%" if box['rebound'] else
+            f"常规正T条件满足（单次5%~8%）" if s.get('allow_pos_t') else
+            f"普通正T暂停（深跌≤{WEAK_DIP_PCT:.1f}%企稳才发≤5%观察）"
+        )
+        sections.append(f"**{h['name']}**（约{pw:.0f}%仓）｜{box['phase']}\n\n{prices}\n\n{action}｜日跌幅风控线 {h['stop_pct']:.1f}%")
     sections.append('### 观察池 · 等待开盘准入')
     if not fresh:
         sections.append('清单缺失或未与昨收基线对齐，不展示旧候选。')
@@ -526,7 +578,7 @@ def premarket_report(today: str, baselines: dict, *, preview: bool) -> tuple[str
             sections.append(f"**{item['name']}**（{item['tx_code']}）｜{item.get('tier_label', '观察')} · {item.get('tag', '')}")
     sections += ['### 今日提醒',
                  '09:25–09:35 核对竞价和开盘准入；11:30 午评；14:40 尾盘风险。',
-                 f'09:30–09:44：B反候选相对昨收 ≤ {OPEN_DIP_PCT:.1f}% 时，符合风控条件才发模拟观察。',
+                 f'09:30–{DIP_END_HM // 100:02d}:{DIP_END_HM % 100:02d}：B反候选跌幅 ≤ {OPEN_DIP_PCT:.1f}% 发模拟观察（限≤5%）；未站上MA5标的在14:00前深跌 ≤ {WEAK_DIP_PCT:.1f}% 且企稳时才发轻仓观察。',
                  f'持仓下破10日低点不等放量，暂停同标的低吸和新开仓；15分钟节点同刻量比 ≥ {VOLUME_MULTIPLE:g} 倍时升级。',
                  '仅作监控和策略验证，不自动交易。盘前价位按上次收盘折算，以开盘后更新为准。']
     return title, '\n\n'.join(sections)
@@ -542,6 +594,7 @@ def send_premarket(today: str, baselines: dict, *, preview: bool = False) -> boo
 
 def run_monitor_loop() -> None:
     cur_date, lunch_cleared_date = "", ""
+    prev_td: str | None = None
     daily_state: dict = {}
     auction_snap: dict = {}
     live_trend_state: dict[str, dict] = {}
@@ -565,6 +618,7 @@ def run_monitor_loop() -> None:
             total_pos = sum(pos_weights.values())
             cash_pct = max(0.0, 100.0 - total_pos)
             trend_baselines = load_intraday_trend_baselines()
+            prev_td = latest_prev_trade_date(today_str)
             etf_avg20 = None
             nga_cookie = get_nga_cookie()
             live_trend_state = {}
@@ -678,11 +732,12 @@ def run_monitor_loop() -> None:
                     continue  # 固定跌幅告警优先，不因分时量缺失而吞掉
                 tick = quote_tick(q, sampled_at)
                 if tick is None:
-                    quotes.pop(code)
                     continue
-                check_structure(daily_state, h, trend_baselines.get(code, {}), q, tick,
-                                pos_weights.get(code, 0) > 0 and cash_pct > 0
-                                and sampled_at.hour == 9 and sampled_at.minute < 45)
+                check_structure(
+                    daily_state, h, trend_baselines.get(code, {}), q, tick,
+                    pos_weights.get(code, 0) > 0 and cash_pct > 0 and 930 <= hm <= 1400,
+                    prev_td=prev_td, pos_pct=pos_weights.get(code, 0.0), cash_pct=cash_pct,
+                )
 
         # 固定节点 1：09:25 ~ 09:35 竞价落定 & 开盘策略（仅推送成功才标 opening_sent）
         ready_holds = sum(1 for h in HOLDINGS if quotes.get(h["tx_code"], {}).get("open", 0) > 0)
@@ -714,12 +769,12 @@ def run_monitor_loop() -> None:
 
                 cut_half = max(3.0, round(pw / 2.0))
                 cut_third = max(3.0, round(pw / 3.0))
-                fresh = current_baseline(b, today_str)
+                fresh = current_baseline(b, today_str, prev_td)
                 lo = 0.0
                 if fresh:
                     lo, hi = live_levels(b, q)
                     ma_note += f"｜{b['structure']['phase']}｜前10日区间 {lo:.3f}～{hi:.3f}"
-                    lock_structure(daily_state, code, b, q, opening=True)
+                    lock_structure(daily_state, code, b, q, opening=True, prev_td=prev_td)
                 if blocked(daily_state, code) or gap <= h['stop_pct']:
                     reason = daily_state.get('structure_locks', {}).get(code, '当日跌幅风控')
                     if gap <= h['stop_pct'] and daily_state['holding_state'].get(code) != 'RISK_BLOCK':
@@ -972,7 +1027,7 @@ def run_monitor_loop() -> None:
             st = live_trend_state.get(code) or wl_trend_map.get(code) or {}
             t_state = st.get("state", "未知")
             allow_pos_t = (bool(st.get('allow_pos_t')) and not blocked(daily_state, code)
-                           and current_baseline(trend_baselines.get(code, {}), today_str))
+                           and current_baseline(trend_baselines.get(code, {}), today_str, prev_td))
 
             if q["pct"] <= h["stop_pct"]:
                 daily_state["holding_state"][code] = "RISK_BLOCK"

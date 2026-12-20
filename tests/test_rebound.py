@@ -108,7 +108,7 @@ class MonitorTests(unittest.TestCase):
         self.send.assert_called_once()
         self.assertIn('模拟观察', self.send.call_args.args[0])
         self.assertIn('STRUCTURE_DIP', Path(monitor.JOURNAL_PATH).read_text(encoding='utf-8-sig'))
-        self.assertEqual(live_event(self.base, self.q, 945, False)[0], '')
+        self.assertEqual(live_event(self.base, self.q, 1031, False)[0], '')
         self.assertEqual(live_event(self.base, self.q, 929, False)[0], '')
         self.assertEqual(live_event(self.base, self.q | {'pct': -.99}, 930, False)[0], '')
         self.base['structure']['rebound'] = False
@@ -180,7 +180,7 @@ class MonitorTests(unittest.TestCase):
             monitor.main()
             self.send.assert_called_once()
             title, body = self.send.call_args.args
-            self.assertIn('手动预览', title)
+            self.assertIn('预览', title)
             self.assertIn('97.000～105.000', body)
             self.assertIn('B反延续候选', body)
             self.assertIn('候选（', body.replace('**', ''))
@@ -234,3 +234,19 @@ class MonitorTests(unittest.TestCase):
             monitor.run_monitor_loop()
         self.assertEqual(self.send.call_count, 2)
         self.assertIn('结构破位', self.send.call_args.args[0])
+
+    def test_clock_skew_and_holiday_baseline_and_position_sizing(self):
+        skewed_now = self.now.replace(second=0)
+        q_ahead = self.q | {'quote_time': '093110'}
+        self.assertIsNotNone(monitor.quote_tick(q_ahead, skewed_now))
+        hol_base = self.base | {'trade_date': '2026-12-31'}
+        self.assertFalse(current_baseline(hol_base, '2027-01-04'))
+        self.assertTrue(current_baseline(hol_base, '2027-01-04', expected_prev_date='2026-12-31'))
+        weak_base = dict(self.base, structure=dict(self.base['structure'], rebound=False, phase='反弹未确认或走弱'))
+        self.assertEqual(live_event(weak_base, self.q, 1000, False)[0], '')
+        q_deep = self.q | {'pct': -2.0, 'vwap_dev': -1.0, 'low': 97.5, 'price': 98.0}
+        self.assertEqual(live_event(weak_base, q_deep, 1015, False)[0], 'DIP')
+        monitor.check_structure(self.state, self.h, weak_base, q_deep, self.now.replace(hour=10, minute=15),
+                                True, pos_pct=30.0, cash_pct=23.0)
+        self.assertIn('仓位参考', self.send.call_args.args[1])
+        self.assertIn('30%仓', self.send.call_args.args[1])
