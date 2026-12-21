@@ -78,5 +78,30 @@ class V36UnitTest(unittest.TestCase):
         self.assertEqual(len(sids), len(set(sids)))
 
 
+
+    def test_parse_tencent_minute_query(self):
+        payload = {
+            "data": {
+                "sz300502": {
+                    "qt": {"sz300502": ["51", "新易盛"]},
+                    "data": {
+                        "date": "20261221",
+                        "data": [
+                            "0930 100.00 100 1000000.00",
+                            "0931 101.00 250 2515000.00",
+                        ],
+                    },
+                }
+            }
+        }
+        name, klines = sm._parse_tencent_minute_query(payload, "sz300502")
+        self.assertEqual(name, "新易盛")
+        self.assertEqual(len(klines), 2)
+        res = sm.parse_and_analyze_1m(klines, target_date="2026-12-21")
+        self.assertIsNotNone(res)
+        self.assertAlmostEqual(res["close"], 101.0)
+        self.assertAlmostEqual(res["vwap"], 100.6, places=2)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -55,23 +55,121 @@ def to_em_secid(code: str) -> str:
     return f"{'1' if c.startswith(('5', '6')) else '0'}.{c}"
 
 
-def fetch_1m_bars(secid: str, retries: int = 3, base_sleep: float = 1.25) -> tuple[str, list[str]]:
-    """礼貌拉取单只标的当日 240 根 1 分钟 K 线，遇 503 自动指数退避。"""
-    url = EM_1M_URL.format(secid=secid)
-    last_err = None
+def secid_to_tx(secid: str) -> str:
+    """将东财 secid (1.688521 / 0.300502) 转为腾讯代码 (sh688521 / sz300502)。"""
+    if "." in secid:
+        mkt, num = secid.split(".", 1)
+        return f"{'sh' if mkt == '1' else 'sz'}{num}"
+    c = secid.strip().lower()
+    if c.startswith(("sh", "sz")):
+        return c
+    return f"{'sh' if c.startswith(('5', '6')) else 'sz'}{c}"
+
+
+def _parse_tencent_minute_query(payload: dict[str, Any], tx: str) -> tuple[str, list[str]]:
+    """解析腾讯分时 1 分钟接口（含真实累计成交额，VWAP 精确），转为统一 kline 字符串列表。"""
+    node = (payload.get("data") or {}).get(tx) or {}
+    qt = (node.get("qt") or {}).get(tx) or []
+    name = str(qt[1]).strip() if len(qt) > 1 and qt[1] else tx
+    mdata = node.get("data") or {}
+    date_raw = str(mdata.get("date") or "").replace("-", "")[:8]
+    if len(date_raw) != 8:
+        return name, []
+    iso_date = f"{date_raw[:4]}-{date_raw[4:6]}-{date_raw[6:8]}"
+    raw_rows = mdata.get("data") or []
+    klines: list[str] = []
+    prev_p: float | None = None
+    prev_vol = 0.0
+    prev_amt = 0.0
+    for row in raw_rows:
+        parts = str(row).strip().split()
+        if len(parts) < 3 or len(parts[0]) != 4:
+            continue
+        hhmm = parts[0]
+        price = float(parts[1])
+        cum_vol = float(parts[2])
+        cum_amt = float(parts[3]) if len(parts) >= 4 else 0.0
+        d_vol = max(0.0, cum_vol - prev_vol)
+        if cum_amt > 0.0 and cum_amt >= prev_amt:
+            d_amt = cum_amt - prev_amt
+        else:
+            d_amt = d_vol * 100.0 * price
+        op = prev_p if prev_p is not None else price
+        hi = max(op, price)
+        lo = min(op, price)
+        ts = f"{iso_date} {hhmm[:2]}:{hhmm[2:4]}"
+        klines.append(f"{ts},{op:.4f},{price:.4f},{hi:.4f},{lo:.4f},{d_vol:.2f},{d_amt:.2f},0.0")
+        prev_p = price
+        prev_vol = max(prev_vol, cum_vol)
+        if cum_amt > 0.0:
+            prev_amt = max(prev_amt, cum_amt)
+    return name, klines
+
+
+def _fetch_1m_tencent_query(tx: str) -> tuple[str, list[str]]:
+    url = f"https://web.ifzq.gtimg.cn/appstock/app/minute/query?code={tx}"
+    req = urllib.request.Request(url, headers={"User-Agent": UA})
+    with urllib.request.urlopen(req, timeout=10, context=SSL_CTX) as resp:
+        payload = json.loads(resp.read().decode("utf-8", errors="ignore"))
+    return _parse_tencent_minute_query(payload, tx)
+
+
+def _fetch_1m_tencent_mkline(tx: str) -> tuple[str, list[str]]:
+    url = f"https://ifzq.gtimg.cn/appstock/app/kline/mkline?param={tx},m1,,240"
+    req = urllib.request.Request(url, headers={"User-Agent": UA})
+    with urllib.request.urlopen(req, timeout=10, context=SSL_CTX) as resp:
+        payload = json.loads(resp.read().decode("utf-8", errors="ignore"))
+    node = (payload.get("data") or {}).get(tx) or {}
+    qt = (node.get("qt") or {}).get(tx) or []
+    name = str(qt[1]).strip() if len(qt) > 1 and qt[1] else tx
+    bars = node.get("m1") or []
+    klines: list[str] = []
+    for b in bars:
+        if len(b) < 6 or len(str(b[0])) != 12:
+            continue
+        s = str(b[0])
+        ts = f"{s[:4]}-{s[4:6]}-{s[6:8]} {s[8:10]}:{s[10:12]}"
+        op, cl, hi, lo, vol = float(b[1]), float(b[2]), float(b[3]), float(b[4]), float(b[5])
+        amt = vol * 100.0 * cl
+        klines.append(f"{ts},{op:.4f},{cl:.4f},{hi:.4f},{lo:.4f},{vol:.2f},{amt:.2f},0.0")
+    return name, klines
+
+
+def fetch_1m_bars(secid: str, retries: int = 2, base_sleep: float = 0.5) -> tuple[str, list[str]]:
+    """拉取单只标的当日 1 分钟 K 线：优先腾讯分时 -> 腾讯 mkline -> 东财兜底。"""
+    tx = secid_to_tx(secid)
+    last_err: Exception | None = None
     for attempt in range(retries):
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": UA, "Referer": "https://quote.eastmoney.com/"})
-            with urllib.request.urlopen(req, timeout=10, context=SSL_CTX) as resp:
-                data = json.loads(resp.read().decode("utf-8", errors="ignore"))
-            node = data.get("data") or {}
-            name = str(node.get("name") or secid)
-            klines = node.get("klines") or []
-            return name, klines
+            name, klines = _fetch_1m_tencent_query(tx)
+            if klines:
+                return name, klines
         except Exception as exc:
             last_err = exc
-            time.sleep(base_sleep * (2 ** attempt) + 1.0)
-    raise RuntimeError(f"拉取 {secid} 失败: {last_err}")
+        try:
+            name, klines = _fetch_1m_tencent_mkline(tx)
+            if klines:
+                return name, klines
+        except Exception as exc:
+            last_err = exc
+        time.sleep(base_sleep * (attempt + 1))
+
+    try:
+        url = EM_1M_URL.format(secid=secid)
+        req = urllib.request.Request(
+            url,
+            headers={"User-Agent": UA, "Referer": "https://quote.eastmoney.com/", "Connection": "close"},
+        )
+        with urllib.request.urlopen(req, timeout=8, context=SSL_CTX) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+        node = data.get("data") or {}
+        name = str(node.get("name") or secid)
+        klines = node.get("klines") or []
+        if klines:
+            return name, klines
+    except Exception as exc:
+        last_err = exc
+    raise RuntimeError(f"拉取 {secid}({tx}) 失败: {last_err}")
 
 
 def parse_and_analyze_1m(klines: list[str], target_date: str | None = None) -> dict[str, Any] | None:
@@ -227,8 +325,12 @@ def simulate_holding_v36(
     }
 
 
-def fetch_today_zt_codes(trade_date: str | None = None, max_count: int = 90) -> list[tuple[str, str]]:
-    """拉取当日沪深非 ST 涨停池（按连板数+成交额排序，最多取 max_count 只）。"""
+def fetch_today_zt_codes(
+    trade_date: str | None = None,
+    max_count: int = 15,
+    min_amt_yi: float = 3.0,
+) -> list[tuple[str, str]]:
+    """拉取当日沪深非 ST 涨停精锐（成交额 >= 3 亿，连板高度优先、成交额次之，最多 15 只）。"""
     date_ymd = (trade_date or datetime.now(BJ_TZ).strftime("%Y%m%d")).replace("-", "")[:8]
     try:
         from sentiment_pool import _fetch_em_pool
@@ -241,15 +343,21 @@ def fetch_today_zt_codes(trade_date: str | None = None, max_count: int = 90) -> 
         name = str(item.get("n") or code6).strip()
         if not code6.startswith(("00", "30", "60", "68")) or "ST" in name.upper():
             continue
+        amt_yi = float(item.get("amount") or 0.0) / 1e8
+        if amt_yi < min_amt_yi:
+            continue
         lbc = int(item.get("lbc") or 1)
-        amt = float(item.get("amount") or 0.0)
-        rows.append((lbc, amt, code6, name))
+        rows.append((lbc, amt_yi, code6, name))
     rows.sort(key=lambda x: (x[0], x[1]), reverse=True)
     return [(c, n) for _, _, c, n in rows[:max_count]]
 
 
-def fetch_hot_sector_leader_codes(top_boards: int = 6, per_board: int = 6) -> list[tuple[str, str]]:
-    """拉取当日涨幅前排行业/概念板块的活跃领涨成分股（额>=1.5亿，非ST）。"""
+def fetch_hot_sector_leader_codes(
+    top_boards: int = 3,
+    per_board: int = 3,
+    min_amt_yi: float = 3.0,
+) -> list[tuple[str, str]]:
+    """拉取当日涨幅前 3 强板块的活跃领涨龙（每板块最多 3 只，成交额 >= 3 亿，非 ST）。"""
     try:
         from sector_radar import fetch_board_constituents, fetch_top_sectors
         boards = fetch_top_sectors(pz=25)
@@ -264,7 +372,7 @@ def fetch_hot_sector_leader_codes(top_boards: int = 6, per_board: int = 6) -> li
             continue
         added = 0
         for s in cons:
-            if float(s.get("amt_yi") or 0.0) < 1.5:
+            if float(s.get("amt_yi") or 0.0) < min_amt_yi:
                 continue
             out.append((s["code"], s.get("name") or s["code"]))
             added += 1
@@ -281,7 +389,7 @@ def collect_target_codes(
     zt_fetcher: Callable[[], list[tuple[str, str]]] | None = None,
     sector_fetcher: Callable[[], list[tuple[str, str]]] | None = None,
 ) -> list[tuple[str, str]]:
-    """收集待拉取标的清单：(secid, label)。默认核心池=持仓+观察池+当日涨停+异动板块前排。"""
+    """收集待拉取标的清单：(secid, label)。默认精锐核心池=持仓+观察池+涨停精锐(<=15)+主线前排(<=9)。"""
     seen: set[str] = set()
     targets: list[tuple[str, str]] = []
 
@@ -324,7 +432,7 @@ def collect_target_codes(
             if add(code, name):
                 c_sec += 1
         print(
-            f"[分钟复盘] 核心池构成：持仓 {c_hold} + 观察池 {c_wl} + 当日涨停 {c_zt} + 异动板块前排 {c_sec} = 共 {len(targets)} 只",
+            f"[分钟复盘] 精锐核心池：持仓 {c_hold} + 观察池 {c_wl} + 涨停精锐 {c_zt} + 主线前排 {c_sec} = 共 {len(targets)} 只",
             flush=True,
         )
 
@@ -347,7 +455,7 @@ def run_daily_minute_review(
     *,
     full_market: bool = False,
     keep_raw: bool = False,
-    sleep_sec: float = 1.25,
+    sleep_sec: float = 0.35,
     push_fn: Callable[[str, str], bool] | None = None,
 ) -> Path:
     """执行盘后分钟 K 拉取、分析、生成简报，并在默认模式下自动删除原始临时数据。"""
@@ -471,7 +579,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="盘后 17:00 / 手动分钟 K 拉取与复盘分析")
     ap.add_argument("--full", action="store_true", help="拉取全市场 5200+ 只（耗时约 2 小时）")
     ap.add_argument("--keep", action="store_true", help="保留压缩后的 Parquet 文件（默认分析完自动清理）")
-    ap.add_argument("--sleep", type=float, default=1.25, help="单只请求礼貌间隔秒数（默认 1.25）")
+    ap.add_argument("--sleep", type=float, default=0.35, help="单只请求礼貌间隔秒数（默认 0.35）")
     args = ap.parse_args()
     run_daily_minute_review(full_market=args.full, keep_raw=args.keep, sleep_sec=args.sleep)
 
