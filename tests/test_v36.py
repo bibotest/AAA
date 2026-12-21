@@ -57,6 +57,18 @@ class V36UnitTest(unittest.TestCase):
         self.assertTrue(any("B反水下正T" in s for s in sim["signals"]))
         self.assertTrue(any("正T兑现" in s for s in sim["signals"]))
 
+    def test_lot_sizing_star_and_main(self):
+        import lot_sizing as ls
+        s_star, msg_star = ls.calc_sell_plan('sh688521', 233, 0.5)
+        self.assertEqual(s_star, 233)
+        self.assertIn('200?', msg_star)
+        b_star_no, _ = ls.calc_buy_plan('sh688521', 90.8, 10000)
+        self.assertEqual(b_star_no, 0)
+        s_main, _ = ls.calc_sell_plan('sz300502', 600, 0.5)
+        self.assertEqual(s_main, 300)
+        b_main, _ = ls.calc_buy_plan('sz300502', 195.5, 20000)
+        self.assertEqual(b_main, 100)
+
     def test_secid_mapping(self):
         self.assertEqual(sm.to_em_secid("sh588170"), "1.588170")
         self.assertEqual(sm.to_em_secid("sz300502"), "0.300502")

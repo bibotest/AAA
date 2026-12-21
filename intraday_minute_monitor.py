@@ -36,6 +36,7 @@ from datetime import datetime, timedelta, timezone
 import certifi
 import config as cfg
 from config import DB_PATH, HOLDINGS, JOURNAL_PATH, SECTORS, SERVERCHAN_KEY, WATCHLIST_PATH
+from lot_sizing import calc_buy_plan, calc_sell_plan, estimate_account_yuan
 from nga_wolf_monitor import poll_wolf_updates
 from sector_radar import (
     detect_sector_anomalies,
@@ -83,6 +84,13 @@ def get_pos_weights() -> dict[str, float]:
     if isinstance(custom, dict) and custom:
         return {str(k): float(v) for k, v in custom.items()}
     return dict(DEFAULT_POS_WEIGHTS)
+
+
+def get_pos_shares() -> dict[str, int]:
+    custom = getattr(cfg, 'POSITION_SHARES', None)
+    if isinstance(custom, dict) and custom:
+        return {str(k): int(v) for k, v in custom.items()}
+    return {}
 
 
 def get_nga_cookie() -> str:
