@@ -20,6 +20,12 @@ from datetime import datetime
 
 import certifi
 
+import sys
+from pathlib import Path
+_ROOT_DIR = str(Path(__file__).resolve().parent.parent)
+if _ROOT_DIR not in sys.path:
+    sys.path.insert(0, _ROOT_DIR)
+
 from config import DB_PATH
 
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
@@ -257,7 +263,7 @@ def sync_minute_bars(conn: sqlite3.Connection) -> None:
 
 def main() -> None:
     print(f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] 数据库路径: {DB_PATH}", flush=True)
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(DB_PATH, timeout=30)
     try:
         init_tables(conn)
         sync_etf_daily(conn)
