@@ -1,0 +1,402 @@
+#!/usr/bin/env python3
+"""盘后 17:00 或手动运行：拉取当日 1 分钟 K 线，自动合成 5/15/60m 并输出复盘报告，分析完自动清理原始分钟数据。
+
+用法：
+  python sync_daily_minutes.py            # 默认核心池（持仓+观察池+当日涨停/异动前排，约2~3分钟），分析完删除临时数据
+  python sync_daily_minutes.py --full     # 拉取全市场 5200+ 只当日 1 分钟 K（安全防503限流，约1.8~2.5小时），分析完删除临时数据
+  python sync_daily_minutes.py --keep     # 保留压缩后的 Parquet 归档文件不删除
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import sqlite3
+import ssl
+import time
+import urllib.request
+from contextlib import closing
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Callable
+
+import certifi
+import pandas as pd
+
+try:
+    import config as cfg
+except Exception:
+    cfg = None
+
+BJ_TZ = timezone(timedelta(hours=8))
+BASE_DIR = Path(__file__).resolve().parent
+UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+SSL_CTX = ssl.create_default_context(cafile=certifi.where())
+
+EM_1M_URL = (
+    "https://push2his.eastmoney.com/api/qt/stock/kline/get"
+    "?secid={secid}&fields1=f1,f2,f3,f4,f5,f6"
+    "&fields2=f51,f52,f53,f54,f55,f56,f57,f58"
+    "&klt=1&fqt=1&end=20500101&lmt=240"
+)
+
+
+def to_em_secid(code: str) -> str:
+    """支持 sh600000 / sz000001 / 600000.SH / 600000 四种格式转为东财 secid。"""
+    c = code.strip().lower()
+    if c.startswith("sh"):
+        return f"1.{c[2:]}"
+    if c.startswith("sz"):
+        return f"0.{c[2:]}"
+    if "." in c:
+        num, mkt = c.split(".", 1)
+        return f"{'1' if mkt == 'sh' else '0'}.{num}"
+    return f"{'1' if c.startswith(('5', '6')) else '0'}.{c}"
+
+
+def fetch_1m_bars(secid: str, retries: int = 3, base_sleep: float = 1.25) -> tuple[str, list[str]]:
+    """礼貌拉取单只标的当日 240 根 1 分钟 K 线，遇 503 自动指数退避。"""
+    url = EM_1M_URL.format(secid=secid)
+    last_err = None
+    for attempt in range(retries):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": UA, "Referer": "https://quote.eastmoney.com/"})
+            with urllib.request.urlopen(req, timeout=10, context=SSL_CTX) as resp:
+                data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+            node = data.get("data") or {}
+            name = str(node.get("name") or secid)
+            klines = node.get("klines") or []
+            return name, klines
+        except Exception as exc:
+            last_err = exc
+            time.sleep(base_sleep * (2 ** attempt) + 1.0)
+    raise RuntimeError(f"拉取 {secid} 失败: {last_err}")
+
+
+def parse_and_analyze_1m(klines: list[str], target_date: str | None = None) -> dict[str, Any] | None:
+    """解析 1 分钟 K 线并合成 5m/15m/60m 统计指标（VWAP、均价上方占比、5m最大脉冲、日内高低时点）。"""
+    rows = []
+    for line in klines:
+        parts = line.split(",")
+        if len(parts) < 7:
+            continue
+        ts = parts[0]
+        if target_date and not ts.startswith(target_date):
+            continue
+        rows.append((ts, float(parts[1]), float(parts[2]), float(parts[3]), float(parts[4]), float(parts[5]), float(parts[6])))
+    if not rows:
+        return None
+
+    df = pd.DataFrame(rows, columns=["ts", "open", "close", "high", "low", "vol", "amt"])
+    df["dt"] = pd.to_datetime(df["ts"])
+    df["cum_vol"] = df["vol"].cumsum()
+    df["cum_amt"] = df["amt"].cumsum()
+    df["vwap"] = (df["cum_amt"] / (df["cum_vol"] * 100.0)).where(df["cum_vol"] > 0, df["close"])
+    df["vwap_dev"] = (df["close"] / df["vwap"] - 1.0) * 100.0
+
+    # 合成 5m / 15m / 60m 周期（纯内存重采样，零额外网络请求）
+    idx = df.set_index("dt")
+    agg = {"open": "first", "high": "max", "low": "min", "close": "last", "vol": "sum", "amt": "sum"}
+    bars_5m = idx.resample("5min", label="right", closed="right").agg(agg).dropna()
+    bars_15m = idx.resample("15min", label="right", closed="right").agg(agg).dropna()
+    bars_60m = idx.resample("60min", label="right", closed="right").agg(agg).dropna()
+
+    open_p = float(df["open"].iloc[0])
+    close_p = float(df["close"].iloc[-1])
+    hi_idx = int(df["high"].idxmax())
+    lo_idx = int(df["low"].idxmin())
+    max_5m_jump = float(((bars_5m["close"] / bars_5m["open"] - 1.0) * 100.0).max()) if not bars_5m.empty else 0.0
+
+    return {
+        "date": df["ts"].iloc[-1][:10],
+        "bars_1m": len(df),
+        "bars_5m": len(bars_5m),
+        "bars_15m": len(bars_15m),
+        "bars_60m": len(bars_60m),
+        "open": open_p,
+        "close": close_p,
+        "high": float(df["high"].iloc[hi_idx]),
+        "high_time": df["ts"].iloc[hi_idx][11:16],
+        "low": float(df["low"].iloc[lo_idx]),
+        "low_time": df["ts"].iloc[lo_idx][11:16],
+        "vwap": round(float(df["vwap"].iloc[-1]), 3),
+        "amt_yi": round(float(df["cum_amt"].iloc[-1]) / 1e8, 2),
+        "above_vwap_pct": round(float((df["close"] >= df["vwap"]).mean() * 100.0), 1),
+        "max_vwap_dev": round(float(df["vwap_dev"].max()), 2),
+        "min_vwap_dev": round(float(df["vwap_dev"].min()), 2),
+        "max_5m_jump": round(max_5m_jump, 2),
+        "intraday_ret": round((close_p / open_p - 1.0) * 100.0, 2) if open_p > 0 else 0.0,
+        "df_1m": df[["ts", "open", "close", "high", "low", "vol", "amt", "vwap"]],
+    }
+
+
+
+
+def simulate_holding_v36(
+    df_1m: pd.DataFrame,
+    *,
+    prev_close: float,
+    ma55_60m: float = 0.0,
+    ma55_d: float = 0.0,
+    hi10: float = 0.0,
+    is_etf: bool = False,
+    allow_pos_t: bool = False,
+    rebound: bool = False,
+    stop_pct: float = -5.0,
+    rev_t_vwap: float = 2.0,
+    pos_t_vwap: float = -2.0,
+    weight_pct: float = 10.0,
+) -> dict[str, Any]:
+    """用当日 1 分钟 K 线按 V3.6 规则逐分钟模拟持仓做 T，返回触发信号与模拟增厚收益。"""
+    if df_1m.empty or prev_close <= 0:
+        return {"bh_ret": 0.0, "t_alpha_acct": 0.0, "signals": []}
+
+    closes = df_1m["close"].astype(float).tolist()
+    vwaps = df_1m["vwap"].astype(float).tolist()
+    ts_list = df_1m["ts"].astype(str).tolist()
+    pcts = [(c / prev_close - 1.0) * 100.0 for c in closes]
+    close_end = closes[-1]
+    bh_ret = (close_end / prev_close - 1.0) * 100.0
+
+    signals: list[str] = []
+    t_alpha_acct = 0.0
+    dip_sent = False
+    pos_t: dict[str, Any] | None = None
+    last_rev_idx, last_rev_p = -999, None
+
+    for i, (ts, c, vw, pct) in enumerate(zip(ts_list, closes, vwaps, pcts)):
+        hm = int(ts[11:13]) * 100 + int(ts[14:16])
+        vdev = (c / vw - 1.0) * 100.0 if vw > 0 else 0.0
+        d5 = pct - pcts[max(0, i - 5)]
+
+        if pct <= stop_pct:
+            signals.append(f"{ts[11:16]} 风控止损@{c:.3f}({pct:+.2f}%)")
+            break
+
+        if (not dip_sent) and rebound and (930 <= hm <= 1030) and (pct <= -1.0):
+            dip_sent = True
+            pos_t = {"entry": c, "peak": c, "seen_vwap": c >= vw, "done": False, "t": ts[11:16]}
+            signals.append(f"{ts[11:16]} B反水下正T@{c:.3f}({pct:+.2f}%)")
+
+        if pos_t and not pos_t["done"]:
+            pos_t["peak"] = max(pos_t["peak"], c)
+            if c >= vw:
+                pos_t["seen_vwap"] = True
+            gain = (c / pos_t["entry"] - 1.0) * 100.0
+            pb = (1.0 - c / pos_t["peak"]) * 100.0 if pos_t["peak"] > 0 else 0.0
+            res_hit = any(v > pos_t["entry"] and pos_t["peak"] >= v * 0.994 for v in (ma55_60m, ma55_d, hi10) if v > 0)
+            exit_ok = False
+            if gain > 0.3:
+                if res_hit and (d5 <= -0.25 or pb >= (0.35 if is_etf else 0.55)):
+                    exit_ok = True
+                elif pos_t["seen_vwap"] and c < vw and d5 <= -0.20:
+                    exit_ok = True
+                elif pb >= (0.45 if is_etf else 0.70) and d5 <= -0.35:
+                    exit_ok = True
+                elif hm >= 1445:
+                    exit_ok = True
+            if exit_ok:
+                pos_t["done"] = True
+                t_alpha_acct += 0.05 * gain
+                signals.append(f"{ts[11:16]} 正T兑现@{c:.3f}(T盈{gain:+.2f}%)")
+
+        eff_rev = min(rev_t_vwap, 1.6) if (not allow_pos_t and not is_etf) else rev_t_vwap
+        hit_vwap = ((vdev >= eff_rev) and (pct >= (1.2 if is_etf else 2.0))) or (
+            (not allow_pos_t) and (not is_etf) and (pct >= 3.0) and (d5 <= -0.25)
+        )
+        hit_m60 = (
+            (not allow_pos_t) and (hm >= 940) and (ma55_60m > 0)
+            and (prev_close < ma55_60m * 0.998)
+            and (c >= ma55_60m * 0.995)
+            and (pct >= (0.8 if is_etf else 1.5))
+        )
+        if hit_vwap or hit_m60:
+            moved = (last_rev_p is None) or (abs(c / last_rev_p - 1.0) * 100.0 >= 1.2)
+            if moved and (i - last_rev_idx >= 15):
+                last_rev_idx, last_rev_p = i, c
+                sell_w = max(3.0, round(weight_pct / (2.0 if not allow_pos_t else 3.0)))
+                saved = (c - close_end) / prev_close * 100.0
+                t_alpha_acct += (sell_w / 100.0) * saved
+                signals.append(f"{ts[11:16]} 反T卖{sell_w:.0f}%@{c:.3f}(较收盘{saved:+.2f}%)")
+
+    return {
+        "bh_ret": round(bh_ret, 2),
+        "t_alpha_acct": round(t_alpha_acct, 3),
+        "signals": signals,
+    }
+
+
+def collect_target_codes(full_market: bool = False) -> list[tuple[str, str]]:
+    """收集待拉取标的清单：(secid, label)。"""
+    seen: set[str] = set()
+    targets: list[tuple[str, str]] = []
+
+    def add(code: str, label: str = "") -> None:
+        sid = to_em_secid(code)
+        if sid not in seen:
+            seen.add(sid)
+            targets.append((sid, label or code))
+
+    if cfg is not None:
+        for h in getattr(cfg, "HOLDINGS", []) or []:
+            add(h["tx_code"], h.get("name", h["tx_code"]))
+        wl_path = getattr(cfg, "WATCHLIST_PATH", "")
+        if wl_path and os.path.exists(wl_path):
+            try:
+                wl = json.loads(Path(wl_path).read_text(encoding="utf-8"))
+                for w in wl.get("watchlist", []):
+                    add(w["tx_code"], w.get("name", w["tx_code"]))
+            except Exception:
+                pass
+
+    if full_market and cfg is not None:
+        db_path = getattr(cfg, "DB_PATH", "")
+        if db_path and os.path.exists(db_path):
+            with closing(sqlite3.connect(db_path)) as conn:
+                latest = conn.execute("SELECT MAX(trade_date) FROM daily_bars").fetchone()
+                if latest and latest[0]:
+                    rows = conn.execute(
+                        "SELECT DISTINCT symbol FROM daily_bars WHERE trade_date = ?", (latest[0],)
+                    ).fetchall()
+                    for (sym,) in rows:
+                        if sym[:2] in ("00", "30", "60", "68"):
+                            add(sym, sym)
+    return targets
+
+
+def run_daily_minute_review(
+    *,
+    full_market: bool = False,
+    keep_raw: bool = False,
+    sleep_sec: float = 1.25,
+    push_fn: Callable[[str, str], bool] | None = None,
+) -> Path:
+    """执行盘后分钟 K 拉取、分析、生成简报，并在默认模式下自动删除原始临时数据。"""
+    today = datetime.now(BJ_TZ).strftime("%Y-%m-%d")
+    tmp_dir = BASE_DIR / "tmp_minutes" / today
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    targets = collect_target_codes(full_market=full_market)
+    mode_lbl = "全市场" if full_market else "核心池"
+    print(f"[分钟复盘] 开始拉取 {today} {mode_lbl}（共 {len(targets)} 只，礼貌间隔 {sleep_sec}s）...", flush=True)
+
+    holdings_by_sid = {to_em_secid(h["tx_code"]): h for h in (getattr(cfg, "HOLDINGS", []) or [])} if cfg else {}
+    pos_weights_map = (getattr(cfg, "POSITION_WEIGHTS", None) or {}) if cfg else {}
+    baselines_by_sid: dict[str, dict[str, Any]] = {}
+    try:
+        from trend_model_lab import get_core_trend_snapshot
+        db_p = getattr(cfg, "DB_PATH", "") if cfg else ""
+        if db_p and os.path.exists(db_p):
+            for h in (getattr(cfg, "HOLDINGS", []) or []):
+                snap = get_core_trend_snapshot(db_p, h["tx_code"])
+                if isinstance(snap, dict):
+                    baselines_by_sid[to_em_secid(h["tx_code"])] = snap
+    except Exception:
+        pass
+    holding_sims: list[tuple[str, dict[str, Any]]] = []
+    summaries: list[dict[str, Any]] = []
+    frames: list[pd.DataFrame] = []
+    failed = 0
+    for idx, (sid, label) in enumerate(targets, 1):
+        try:
+            name, klines = fetch_1m_bars(sid, base_sleep=sleep_sec)
+            res = parse_and_analyze_1m(klines, target_date=today)
+            if res:
+                df_1m = res.pop("df_1m")
+                res["secid"] = sid
+                res["name"] = name or label
+                # 若属于当前持仓，自动用当日 1 分钟 K 跑 V3.6 盘中做 T 回测
+                h_cfg = holdings_by_sid.get(sid)
+                if h_cfg is not None:
+                    b_info = baselines_by_sid.get(sid, {})
+                    pc = float(b_info.get("prev_close") or res["open"])
+                    sim = simulate_holding_v36(
+                        df_1m,
+                        prev_close=pc,
+                        ma55_60m=float(b_info.get("ma55_60m") or 0.0),
+                        ma55_d=float(b_info.get("ma55_d") or 0.0),
+                        hi10=float(b_info.get("hi10") or 0.0),
+                        is_etf=h_cfg["tx_code"].startswith(("sh5", "sz1")),
+                        allow_pos_t=bool(b_info.get("allow_pos_t", False)),
+                        rebound=bool(b_info.get("rebound", False)),
+                        stop_pct=float(h_cfg.get("stop_pct", -5.0)),
+                        rev_t_vwap=float(h_cfg.get("rev_t_vwap", 2.0)),
+                        pos_t_vwap=float(h_cfg.get("pos_t_vwap", -2.0)),
+                        weight_pct=float(pos_weights_map.get(h_cfg["tx_code"], 10.0)),
+                    )
+                    res["v36_sim"] = sim
+                    holding_sims.append((res["name"], sim))
+                summaries.append(res)
+                if keep_raw:
+                    df_1m.insert(0, "secid", sid)
+                    frames.append(df_1m)
+        except Exception as exc:
+            failed += 1
+            print(f"  [跳过] {label}({sid}): {exc}", flush=True)
+        if idx < len(targets):
+            time.sleep(sleep_sec)
+
+    # 生成精简复盘报告（永久留存纯文本摘要，体积仅几 KB）
+    summaries.sort(key=lambda x: x["intraday_ret"], reverse=True)
+    report_path = BASE_DIR / f"daily_minute_review_{today}.md"
+    lines = [
+        f"# {today} 盘后分钟 K 线复盘报告（{mode_lbl}）",
+        f"- 成功分析：**{len(summaries)}** 只｜失败跳过：{failed} 只",
+        f"- 原始分钟数据：{'已保留为 Parquet' if keep_raw else '分析完成后已自动清理'}",
+        "",
+        "| 标的 | 开 / 高(@时点) / 低(@时点) / 收 | 日内涨跌 | 均价上方占比 | 均价偏离区间 | 5m最大脉冲 | 成交额(亿) |",
+        "| :--- | :--- | ---: | ---: | :--- | ---: | ---: |",
+    ]
+    for s in summaries[:40]:
+        lines.append(
+            f"| {s['name']} | {s['open']:.3f} / {s['high']:.3f}({s['high_time']}) / {s['low']:.3f}({s['low_time']}) / {s['close']:.3f} "
+            f"| {s['intraday_ret']:+.2f}% | {s['above_vwap_pct']:.0f}% | {s['min_vwap_dev']:+.2f}% ~ {s['max_vwap_dev']:+.2f}% "
+            f"| {s['max_5m_jump']:+.2f}% | {s['amt_yi']:.2f} |"
+        )
+    if holding_sims:
+        total_alpha = sum(s["t_alpha_acct"] for _, s in holding_sims)
+        lines.extend([
+            "",
+            f"## 持仓 V3.6 盘中分钟级策略回测（模拟做 T 合计账户增厚：{total_alpha:+.3f}%）",
+            "",
+            "| 持仓 | 不动收益 | 模拟做T账户贡献 | 触发信号流水 |",
+            "| :--- | ---: | ---: | :--- |",
+        ])
+        for h_name, sim in holding_sims:
+            sig_txt = "；".join(sim["signals"]) if sim["signals"] else "全天静默"
+            lines.append(f"| {h_name} | {sim['bh_ret']:+.2f}% | {sim['t_alpha_acct']:+.3f}% | {sig_txt} |")
+    report_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    if keep_raw and frames:
+        pq_path = BASE_DIR / f"minutes_1m_{today}_{'full' if full_market else 'core'}.parquet"
+        pd.concat(frames, ignore_index=True).to_parquet(pq_path, index=False)
+        print(f"[分钟复盘] 已保存归档: {pq_path.name}", flush=True)
+
+    # 按用户要求：分析完后删除临时目录
+    if tmp_dir.exists():
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        print(f"[分钟复盘] 已自动清理临时分钟数据目录。", flush=True)
+
+    if push_fn and summaries:
+        top_lines = "\n".join(
+            f"- **{s['name']}**：日内 {s['intraday_ret']:+.2f}%｜均价上方 {s['above_vwap_pct']:.0f}%｜5m脉冲 {s['max_5m_jump']:+.2f}%"
+            for s in summaries[:6]
+        )
+        push_fn(
+            f"【17:00盘后分钟复盘】已分析 {len(summaries)} 只（{mode_lbl}）",
+            f"已完成 {today} 1m/5m/15m/60m 分钟级统计，原始临时数据已自动清理，报告已保存至 `{report_path.name}`。\n\n{top_lines}",
+        )
+    return report_path
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description="盘后 17:00 / 手动分钟 K 拉取与复盘分析")
+    ap.add_argument("--full", action="store_true", help="拉取全市场 5200+ 只（耗时约 2 小时）")
+    ap.add_argument("--keep", action="store_true", help="保留压缩后的 Parquet 文件（默认分析完自动清理）")
+    ap.add_argument("--sleep", type=float, default=1.25, help="单只请求礼貌间隔秒数（默认 1.25）")
+    args = ap.parse_args()
+    run_daily_minute_review(full_market=args.full, keep_raw=args.keep, sleep_sec=args.sleep)
+
+
+if __name__ == "__main__":
+    main()

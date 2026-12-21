@@ -31,3 +31,5 @@ __pycache__/
 .idea/
 wolf_monitor_state.json
 wolf_monitor.log
+daily_minute_review_*.md
+tmp_minutes/

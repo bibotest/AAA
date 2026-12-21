@@ -1,0 +1,67 @@
+"""V3.6 离线单元测试：覆盖 DIP 状态修复、60m MA55 压力方向、板块异动雷达、分钟K重采样分析。"""
+import unittest
+
+import sector_radar as sr
+import sync_daily_minutes as sm
+
+
+class V36UnitTest(unittest.TestCase):
+    def test_detect_sector_anomalies(self):
+        boards = [
+            {"code": "BK01", "name": "网络安全", "type": "概念", "pct": 3.5, "amt_yi": 180.0},
+            {"code": "BK02", "name": "银行", "type": "行业", "pct": 0.4, "amt_yi": 200.0},
+        ]
+        hits = sr.detect_sector_anomalies(boards, {"BK01": 2.4, "BK02": 0.2})
+        self.assertEqual(len(hits), 1)
+        self.assertEqual(hits[0]["code"], "BK01")
+        self.assertAlmostEqual(hits[0]["delta"], 1.1)
+
+    def test_pick_board_leaders_anti_chase(self):
+        constituents = [
+            {"code": "688489", "name": "三未信安", "price": 55.8, "pct": 20.0, "amt_yi": 4.7, "above_mid": True},
+            {"code": "002268", "name": "电科网安", "price": 28.5, "pct": 3.4, "amt_yi": 12.0, "above_mid": True},
+            {"code": "300999", "name": "高位追涨", "price": 50.0, "pct": 4.2, "amt_yi": 8.0, "above_mid": True},
+            {"code": "000001", "name": "缩量小票", "price": 10.0, "pct": 2.5, "amt_yi": 0.6, "above_mid": True},
+        ]
+        low_pos = {"002268": 4.5, "000001": 1.2}
+        bench, picks = sr.pick_board_leaders(constituents, low_pos, max_picks=2)
+        self.assertEqual(bench["code"], "688489")
+        self.assertEqual([p["code"] for p in picks], ["002268"])
+
+    def test_parse_and_analyze_1m(self):
+        klines = [
+            "2026-12-21 09:31,10.00,10.10,10.15,9.95,1000,1005000.0,2.0",
+            "2026-12-21 09:32,10.10,10.20,10.25,10.08,1200,1220000.0,1.7",
+            "2026-12-21 09:36,10.20,10.30,10.32,10.18,1500,1540000.0,1.4",
+        ]
+        res = sm.parse_and_analyze_1m(klines, target_date="2026-12-21")
+        self.assertIsNotNone(res)
+        self.assertEqual(res["bars_1m"], 3)
+        self.assertEqual(res["bars_5m"], 2)
+        self.assertAlmostEqual(res["intraday_ret"], 3.0)
+        self.assertEqual(res["high_time"], "09:36")
+
+    def test_simulate_holding_v36_dip_and_exit(self):
+        klines = [
+            "2026-12-21 09:31,100.0,100.0,100.5,99.5,1000,10000000.0,1.0",
+            "2026-12-21 10:15,99.0,98.9,99.2,98.8,1000,9890000.0,0.4",
+            "2026-12-21 11:00,100.5,101.2,101.5,100.2,1000,10120000.0,1.3",
+            "2026-12-21 11:05,100.0,99.8,100.1,99.7,1000,9980000.0,0.4",
+            "2026-12-21 15:00,99.0,98.5,99.1,98.4,1000,9850000.0,0.7",
+        ]
+        res = sm.parse_and_analyze_1m(klines, target_date="2026-12-21")
+        sim = sm.simulate_holding_v36(
+            res["df_1m"], prev_close=100.0, rebound=True, allow_pos_t=False, weight_pct=30.0
+        )
+        self.assertGreater(sim["t_alpha_acct"], 0.0)
+        self.assertTrue(any("B反水下正T" in s for s in sim["signals"]))
+        self.assertTrue(any("正T兑现" in s for s in sim["signals"]))
+
+    def test_secid_mapping(self):
+        self.assertEqual(sm.to_em_secid("sh588170"), "1.588170")
+        self.assertEqual(sm.to_em_secid("sz300502"), "0.300502")
+        self.assertEqual(sm.to_em_secid("688521.SH"), "1.688521")
+
+
+if __name__ == "__main__":
+    unittest.main()

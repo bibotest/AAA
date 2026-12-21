@@ -23,6 +23,7 @@ import os
 import sqlite3
 import ssl
 import sys
+import threading
 import time
 import traceback
 import urllib.parse
@@ -36,6 +37,15 @@ import certifi
 import config as cfg
 from config import DB_PATH, HOLDINGS, JOURNAL_PATH, SECTORS, SERVERCHAN_KEY, WATCHLIST_PATH
 from nga_wolf_monitor import poll_wolf_updates
+from sector_radar import (
+    detect_sector_anomalies,
+    fetch_board_constituents,
+    fetch_top_sectors,
+    format_sector_alert,
+    load_low_pos_ma55_map,
+    pick_board_leaders,
+)
+from sync_daily_minutes import run_daily_minute_review
 from market_radars import (
     NATIONAL_TEAM_ETFS,
     evaluate_national_team_radar,
@@ -115,6 +125,7 @@ def load_daily_state(date_str: str) -> dict:
         "opening_sent": False,
         "midday_sent": False,
         "preclose_sent": False,
+        "postclose_min_done": False,
         "stale_wl_warned": False,
         "nga_auth_warned": False,
         "holding_state": {h["tx_code"]: "NORMAL" for h in HOLDINGS},
@@ -413,7 +424,7 @@ def check_structure(
     full_note = f"{note}{pos_hint}"
     if push_wechat(f"【{labels[event]}】{h['name']} {q['pct']:+.2f}%", f"{tick:%H:%M} 现价 {q['price']:.3f}｜{full_note}"):
         mark_alert_sent(state, key)
-        if event == 'OPEN_DIP':
+        if event == 'DIP':
             state.setdefault('open_pos_t', {})[code] = {
                 'price': float(q['price']), 'peak': float(q['price']),
                 'seen_above_vwap': False, 'sent_exit': False,
@@ -628,7 +639,9 @@ def run_monitor_loop() -> None:
     daily_state: dict = {}
     auction_snap: dict = {}
     live_trend_state: dict[str, dict] = {}
-    last_news_poll, last_nga_poll = 0.0, 0.0
+    last_news_poll, last_nga_poll, last_sec_poll = 0.0, 0.0, 0.0
+    sec_prev_pct: dict[str, float] = {}
+    low_pos_ma55_map: dict[str, float] = {}
     premarket_attempt = 0.0
     started = datetime.now(BJ_TZ)
     print(f'[{started:%Y-%m-%d %H:%M:%S}] 分钟级盯盘 V3.4 已启动', flush=True)
@@ -650,6 +663,8 @@ def run_monitor_loop() -> None:
             trend_baselines = load_intraday_trend_baselines()
             prev_td = latest_prev_trade_date(today_str)
             etf_avg20 = None
+            sec_prev_pct = {}
+            low_pos_ma55_map = load_low_pos_ma55_map(DB_PATH, max_dist_pct=12.0)
             nga_cookie = get_nga_cookie()
             live_trend_state = {}
             for code, b in trend_baselines.items():
@@ -686,6 +701,15 @@ def run_monitor_loop() -> None:
                 poll_wolf_updates(push_fn=push_wechat)
             except Exception as _nga_exc:
                 print(f"[{now.strftime('%H:%M:%S')}] NGA 狼楼盘前/盘后轮询异常: {_nga_exc}", flush=True)
+
+        if now.weekday() < 5 and 1700 <= hm <= 1715 and not daily_state.get('postclose_min_done'):
+            daily_state['postclose_min_done'] = True
+            save_daily_state(daily_state)
+            threading.Thread(
+                target=run_daily_minute_review,
+                kwargs={'full_market': False, 'keep_raw': False, 'push_fn': push_wechat},
+                daemon=True,
+            ).start()
 
         if now.weekday() >= 5 or not ((915 <= hm <= 1131) or (1300 <= hm <= 1501)):
             time.sleep(30)
@@ -907,6 +931,26 @@ def run_monitor_loop() -> None:
             except Exception as _nga_exc:
                 print(f"[{now.strftime('%H:%M:%S')}] NGA 狼楼轮询异常（已忽略不阻塞行情）: {_nga_exc}", flush=True)
 
+        # 雷达 4：全市场行业+概念板块异动雷达（每 3 分钟轮询，两层输出防追高）
+        if 935 <= hm <= 1455 and (now_ts - last_sec_poll >= 180):
+            last_sec_poll = now_ts
+            try:
+                top_boards = fetch_top_sectors(pz=25)
+                sec_hits = detect_sector_anomalies(top_boards, sec_prev_pct)
+                for b in top_boards:
+                    sec_prev_pct[b['code']] = b['pct']
+                for b in sec_hits[:2]:
+                    s_key = f"sector_radar_{b['code']}"
+                    if not is_cooldown_ready(daily_state, s_key, cooldown=2700):
+                        continue
+                    cons = fetch_board_constituents(b['code'], pz=30)
+                    bench, picks = pick_board_leaders(cons, low_pos_ma55_map, max_picks=2)
+                    s_title, s_body = format_sector_alert(b, bench, picks, sent_note)
+                    if push_with_cooldown(daily_state, s_key, s_title, s_body, cooldown=2700):
+                        log_signal('SECTOR_ANOMALY', b['code'], b['name'], b['pct'], 0.0, b['pct'], f"急拉{b['delta']:+.2f}%")
+            except Exception as _sec_exc:
+                print(f"[{now.strftime('%H:%M:%S')}] 板块异动雷达异常（已忽略）: {_sec_exc}", flush=True)
+
         # 盘中 60m / 15m MA55 节点推演与趋势切换预警
         is_60m_bar = (hm in BAR60_CLOSE_HM) and (hm not in daily_state["checked_60m"])
         is_15m_bar = (hm in BAR15_CLOSE_HM) and (hm not in daily_state["checked_15m"])
@@ -1118,8 +1162,16 @@ def run_monitor_loop() -> None:
                         save_daily_state(daily_state)
                         log_signal("POS_T_EXIT", code, name, q["price"], q["vwap"], q["pct"], f"入{entry_p:.3f}|高{peak_p:.3f}|盈{gain_t:+.2f}%")
 
-            hit_vwap_rev = (q["vwap_dev"] >= h["rev_t_vwap"]) and (q["pct"] >= (1.2 if is_etf_h else 2.0))
-            hit_m60_resist = (not allow_pos_t) and (m60_ma55 > 0) and (q["price"] >= m60_ma55 * 0.995) and (q["pct"] >= (0.8 if is_etf_h else 1.5))
+            eff_rev_vwap = min(h["rev_t_vwap"], 1.6) if (not allow_pos_t and not is_etf_h) else h["rev_t_vwap"]
+            hit_vwap_rev = ((q["vwap_dev"] >= eff_rev_vwap) and (q["pct"] >= (1.2 if is_etf_h else 2.0))) or (
+                (not allow_pos_t) and (not is_etf_h) and (q["pct"] >= 3.0) and (d5_h <= -0.25)
+            )
+            hit_m60_resist = (
+                (not allow_pos_t) and (hm >= 940) and (m60_ma55 > 0)
+                and (q["prev_close"] < m60_ma55 * 0.998)
+                and (q["price"] >= m60_ma55 * 0.995)
+                and (q["pct"] >= (0.8 if is_etf_h else 1.5))
+            )
             if hit_vwap_rev or hit_m60_resist:
                 sell_pct = max(3.0, round(pw / (2.0 if not allow_pos_t else 3.0)))
                 reason_txt = (
