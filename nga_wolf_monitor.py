@@ -2,16 +2,9 @@
 """
 狼楼(tid=47288722) 狼大(UID=150058) 发言监控模块（已集成到 AAA 盘中盯盘，亦可独立运行）
 
-优化点：
-  1) 免 Windows 计划任务、零黑框弹窗：由 intraday_minute_monitor.py 主循环每 60 秒非阻塞调用。
-  2) 安全读取本地 config.py 的 SERVERCHAN_KEY / 环境变量，绝不硬编码密钥。
-  3) 修复原版 find_last_page 末页暴走（159 -> 4023）：优先用 NGA 原生 page=e 直达末页并解析 __PAGE，
-     每分钟仅需 1~2 次请求，大幅降低被限流风险。
-  4) 修复 PID 字符串比大小隐患：全程按 int 比较 + 最近 200 条 seen_pids 去重，破 10 亿不漏推。
-  5) 内存复用访客 Cookie（25 分钟或失效时才刷新），清洗 HTML 实体与 BBCode 提升微信阅读体验。
-
-独立手动测试：
-  python nga_wolf_monitor.py --force
+用法：
+  python nga_wolf_monitor.py --force   # 立即检查一次新发言并推送（更新游标）
+  python nga_wolf_monitor.py --test 5  # 拉取最新 5 条发言测试推送到微信（不改游标）
 """
 from __future__ import annotations
 
@@ -156,23 +149,66 @@ def parse_page_meta(html_text: str) -> tuple[int | None, int | None]:
     return total_pages, cur_page
 
 
-def clean_nga_body(raw_body: str) -> str:
-    txt = raw_body.replace("<br/>", "\n").replace("<br />", "\n").replace("<br>", "\n")
+def parse_upvotes(votes_raw: str) -> int:
+    """NGA postArg.proc 里的 votes 形如 '0,65,0'，中间位才是赞数。"""
+    parts = [x.strip() for x in str(votes_raw or "").split(",") if x.strip().isdigit()]
+    if len(parts) >= 2:
+        return int(parts[1])
+    if len(parts) == 1:
+        return int(parts[0])
+    return 0
+
+
+def _strip_bbcode(txt: str) -> str:
+    txt = txt.replace("<br/>", "\n").replace("<br />", "\n").replace("<br>", "\n")
     txt = re.sub(r"\[img\].*?\[/img\]", "[图片]", txt, flags=re.S | re.I)
-
-    def _fmt_quote(m: re.Match) -> str:
-        inner = re.sub(r"\[/?[^\]]+\]", "", m.group(1)).strip()
-        inner = re.sub(r"\s+", " ", inner)
-        return f"> 引用：{inner[:120]}\n" if inner else ""
-
-    txt = re.sub(r"\[quote\](.*?)\[/quote\]", _fmt_quote, txt, flags=re.S | re.I)
     txt = re.sub(r"\[s:[^\]]+\]", "", txt, flags=re.I)
-    txt = re.sub(r"\[/?(?:b|i|u|del|color|size|align|font|collapse|url|pid|uid|tid)[^\]]*\]", "", txt, flags=re.I)
+    txt = re.sub(
+        r"\[/?(?:b|i|u|del|color|size|align|font|collapse|url|pid|uid|tid|quote)[^\]]*\]",
+        "",
+        txt,
+        flags=re.I,
+    )
     txt = re.sub(r"<[^>]+>", "", txt)
-    txt = html.unescape(txt).replace("\xa0", " ")
+    txt = html.unescape(txt).replace("\xa0", " ").replace("`", "")
     lines = [ln.rstrip() for ln in txt.splitlines()]
-    cleaned = "\n".join(lines)
-    return re.sub(r"\n{3,}", "\n\n", cleaned).strip()
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+
+
+def split_quote_and_reply(raw_body: str) -> tuple[str, str, str]:
+    """
+    拆分引用与狼大本人回复，返回 (被引用网友, 引用精简内容, 狼大回复正文)。
+    """
+    quote_author, quote_text = "", ""
+    qm = re.search(r"\[quote\](.*?)\[/quote\]", raw_body, flags=re.S | re.I)
+    if qm:
+        q_clean = _strip_bbcode(qm.group(1))
+        q_flat = re.sub(r"\s+", " ", q_clean).strip()
+        hm = re.match(
+            r"^(?:Reply\s+)?Post\s+by\s+(.+?)\s*\(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}\)\s*[:：]\s*(.*)$",
+            q_flat,
+            flags=re.I,
+        )
+        if hm:
+            quote_author = hm.group(1).strip()
+            quote_text = hm.group(2).strip()
+        else:
+            quote_text = q_flat
+        rest = re.sub(r"\[quote\].*?\[/quote\]", "", raw_body, count=1, flags=re.S | re.I)
+    else:
+        rest = raw_body
+
+    reply_text = _strip_bbcode(rest)
+    return quote_author, quote_text, reply_text
+
+
+def clean_nga_body(raw_body: str) -> str:
+    """兼容旧调用：返回清洗后的纯文本。"""
+    qa, qt, rp = split_quote_and_reply(raw_body)
+    if qt:
+        who = f"@{qa}" if qa else "楼友"
+        return f"> 问 {who}：{qt[:120]}\n\n{rp}".strip()
+    return rp
 
 
 def parse_page(html_text: str) -> list[dict]:
@@ -182,7 +218,7 @@ def parse_page(html_text: str) -> list[dict]:
         html_text,
         re.S,
     ):
-        idx, body = m.group(1), m.group(2)
+        idx, raw_body = m.group(1), m.group(2)
         dm = re.search(r"<span id='postdate" + idx + r"'[^>]*>(.*?)</span>", html_text, re.S)
         date = dm.group(1).strip() if dm else ""
         pm = re.search(
@@ -192,19 +228,70 @@ def parse_page(html_text: str) -> list[dict]:
             html_text,
             re.S,
         )
-        pid_int, uid, votes = 0, "", ""
+        pid_int, uid, votes_raw = 0, "", ""
         if pm:
-            pid_int, uid, votes = int(pm.group(1)), pm.group(2), pm.group(3)
+            pid_int, uid, votes_raw = int(pm.group(1)), pm.group(2), pm.group(3)
+        qa, qt, rp = split_quote_and_reply(raw_body)
         posts.append(
             {
                 "date": date,
                 "uid": uid,
                 "pid": pid_int,
-                "votes": votes,
-                "body": clean_nga_body(body),
+                "votes": votes_raw,
+                "upvotes": parse_upvotes(votes_raw),
+                "quote_author": qa,
+                "quote_text": qt,
+                "reply": rp,
+                "body": clean_nga_body(raw_body),
             }
         )
     return posts
+
+
+def format_wechat_message(posts: list[dict], is_test: bool = False) -> tuple[str, str]:
+    """
+    生成一眼看清的微信推送标题与正文：
+    - 通知栏标题直接带时间 + 狼大最新一条回复摘要（不点开也能分辨盘面观点还是闲聊）
+    - 正文按条分块：时间 + 赞数 / 网友提问（引用）/ 狼大回复 / 原楼直达链接
+    """
+    latest = posts[-1]
+    latest_hm = latest["date"][11:16] if len(latest["date"]) >= 16 else latest["date"]
+    preview = re.sub(r"\s+", " ", latest.get("reply") or latest.get("body") or "").strip()
+    preview_short = (preview[:22] + "…") if len(preview) > 22 else preview
+
+    if is_test:
+        title = f"狼大最新{len(posts)}条({latest_hm})｜{preview_short}"
+    elif len(posts) == 1:
+        title = f"狼大 {latest_hm}｜{preview_short}"
+    else:
+        title = f"狼大新发言x{len(posts)}({latest_hm})｜{preview_short}"
+
+    blocks: list[str] = []
+    for p in posts:
+        dt_short = p["date"][5:16] if len(p["date"]) >= 16 else p["date"]
+        up = int(p.get("upvotes") or 0)
+        up_tag = f" · {up}赞" if up > 0 else ""
+        header = f"### {dt_short}{up_tag}"
+
+        lines = [header]
+        qt = (p.get("quote_text") or "").strip()
+        qa = (p.get("quote_author") or "").strip()
+        rp = (p.get("reply") or p.get("body") or "").strip()
+
+        if qt:
+            who = f"@{qa}" if qa else "楼友"
+            q_show = (qt[:100] + "…") if len(qt) > 100 else qt
+            lines.append(f"> 问（{who}）：{q_show}")
+            lines.append("")
+            lines.append(f"**狼大**：{rp[:1000]}")
+        else:
+            lines.append(rp[:1000])
+
+        if p.get("url"):
+            lines.append(f"[直达原楼]({p['url']})")
+        blocks.append("\n".join(lines))
+
+    return title, "\n\n".join(blocks)
 
 
 def load_state(path: Path = STATE_PATH) -> dict:
@@ -254,6 +341,37 @@ def in_scan_window(now: datetime.datetime | None = None, force: bool = False) ->
         return False
     t = now.hour * 60 + now.minute
     return (540 <= t <= 690) or (780 <= t <= 905)
+
+
+def push_latest_n_test(n: int = 5, push_fn=None) -> tuple[list[dict], str]:
+    """抓取狼大最新 N 条发言并测试推送到微信（不修改本地游标文件）。"""
+    n = max(1, min(10, int(n)))
+    ck = acquire_guest_cookie(force=True)
+    if not ck:
+        return [], "COOKIE_FAILED"
+    end_html, ck = fetch_html(f"{BASE}/read.php?tid={TID}&authorid={WOLF_UID}&page=e", ck)
+    if not end_html:
+        return [], "FETCH_FAILED"
+    total_pages, cur_page = parse_page_meta(end_html)
+    pg = total_pages or cur_page or 141
+    posts = [p for p in parse_page(end_html) if p["uid"] == WOLF_UID and p["pid"] > 0]
+    if len(posts) < n and pg > 1:
+        prev_html, ck = fetch_html(f"{BASE}/read.php?tid={TID}&authorid={WOLF_UID}&page={pg - 1}", ck)
+        if prev_html:
+            posts = [p for p in parse_page(prev_html) if p["uid"] == WOLF_UID and p["pid"] > 0] + posts
+    uniq = {p["pid"]: p for p in posts}
+    picked = [uniq[k] for k in sorted(uniq.keys())[-n:]]
+    if not picked:
+        return [], "EMPTY"
+    for p in picked:
+        p["url"] = f"{BASE}/read.php?tid={TID}&authorid={WOLF_UID}&page={pg}#pid{p['pid']}"
+    title, desp = format_wechat_message(picked, is_test=True)
+    if push_fn is not None:
+        ok = bool(push_fn(title, desp))
+        msg = "ok" if ok else "push_fn_failed"
+    else:
+        ok, msg = push_serverchan(title, desp)
+    return (picked, f"OK(page={pg})") if ok else ([], f"PUSH_FAILED:{msg}")
 
 
 def poll_wolf_updates(
@@ -317,13 +435,7 @@ def poll_wolf_updates(
             save_state(state, state_path)
         return [], f"NO_NEW(page={real_last_page})"
 
-    blocks = []
-    for p in new_posts:
-        v_tag = f" (赞{p['votes']})" if p["votes"] else ""
-        blocks.append(f"**{p['date']}**{v_tag}\n\n{p['body'][:1200]}\n\n[查看原楼]({p['url']})")
-    title = f"【狼大新发言】x{len(new_posts)} | {new_posts[-1]['date'][5:16]}"
-    desp = "\n\n".join(blocks)
-
+    title, desp = format_wechat_message(new_posts, is_test=False)
     if push_fn is not None:
         ok = bool(push_fn(title, desp))
         msg = "ok" if ok else "push_fn_failed"
@@ -344,10 +456,16 @@ def poll_wolf_updates(
 
 
 def main() -> None:
+    if "--test" in sys.argv:
+        idx = sys.argv.index("--test")
+        n = int(sys.argv[idx + 1]) if idx + 1 < len(sys.argv) and sys.argv[idx + 1].isdigit() else 5
+        posts, status = push_latest_n_test(n)
+        print(f"[测试推送完成] status={status}, count={len(posts)}", flush=True)
+        return
     force = "--force" in sys.argv
     posts, status = poll_wolf_updates(force=force)
     if force:
-        print(f"[手动测试完成] status={status}, new_count={len(posts)}", flush=True)
+        print(f"[手动检查完成] status={status}, new_count={len(posts)}", flush=True)
 
 
 if __name__ == "__main__":
