@@ -290,7 +290,7 @@ def fetch_market_sentiment(
     hot_txt = "、".join(f"{ind}({cnt})" for ind, cnt in ind_counter.most_common(3)) or "分散"
     summary_line = (
         f"涨停 {zt_count} / 炸板 {zb_count} / 跌停 {dt_count}｜"
-        f"封板率 {seal_rate:.1f}%（{relay_status}）｜最高 {max_lbc} 板｜主攻：{hot_txt}"
+        f"最高 {max_lbc} 板｜主攻：{hot_txt}"
     )
 
     result = {

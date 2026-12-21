@@ -147,11 +147,11 @@ def evaluate_national_team_radar(
 
     pool_mult = (total_amt / total_expected) if total_expected > 0 else 0.0
     surges.sort(reverse=True)
-    triggered = (pool_mult >= 1.8 and total_amt >= 60.0) or any(m >= 2.3 and a >= 15.0 for m, _, a, _ in surges)
-    summary = f"核心宽基成交 {total_amt:.1f}亿（同时点 **{pool_mult:.2f}x** 20日均额）"
+    triggered = (pool_mult >= 1.5 and total_amt >= 50.0)
+    summary = f"大资金进场托底：几大宽基合计成交 {total_amt:.1f}亿（相当于平时同时点的 **{pool_mult:.2f}倍**）"
     if surges:
-        top_txt = "、".join(f"{n}({m:.1f}x/{p:+.2f}%)" for m, n, _, p in surges[:3])
-        summary += f"｜放量：{top_txt}"
+        top_txt = "、".join(f"{n}({m:.1f}倍/{p:+.2f}%)" for m, n, _, p in surges[:3])
+        summary += f"｜领衔放量：{top_txt}"
     return {
         "ready": total_expected > 0,
         "triggered": triggered,

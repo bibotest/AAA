@@ -326,6 +326,7 @@ def main() -> None:
 
     opt_short2, opt_dragon2b, opt_short1_20cm, opt_short4_raw = [], [], [], []
     swing_candidates, uzi_picks = [], []
+    apron_picks, uzi_low_picks, dragon_pullback_picks, b_rebound_picks = [], [], [], []
     all_recs: dict[str, dict] = {}
     hit_tags: dict[str, list[str]] = {}
     scanned_ok = 0
@@ -369,12 +370,17 @@ def main() -> None:
         vr = (float(v.iloc[-1]) / vol_ma5) if vol_ma5 > 0 else 1.0
         pos_low60 = (close_now / low60 - 1.0) * 100.0 if low60 > 0 else 999.0
 
+        if sym.startswith(("8", "4", "92")):
+            continue
         is_20cm = sym.startswith(("30", "68"))
         zt_th, dt_th, zt_prev = (19.3, -19.5, 18.5) if is_20cm else (9.5, -9.5, 9.3)
         amt_yi = amt / 1e8
         code6 = sym.split(".")[0]
         zt_info = zt_map.get(code6)
         ma55_dist = (close_now / ma55 - 1.0) * 100.0 if ma55 > 0 else 0.0
+        ma10 = float(c.tail(10).mean())
+        dist_ma10 = (close_now / ma10 - 1.0) * 100.0 if ma10 > 0 else 0.0
+        dist_ma20 = (close_now / ma20 - 1.0) * 100.0 if ma20 > 0 else 0.0
 
         rec = {
             "sym": sym,
@@ -408,12 +414,28 @@ def main() -> None:
             uzi_picks.append(rec)
             tags.append("UZI量价确认")
 
-        if is_donchian_break or is_low_ignite:
+        if (is_donchian_break or is_low_ignite) and (ma55_dist <= 12.0):
             if is_uzi_confirm:
                 rec["score"] += 1.5
             if zt_info and zt_info.get("hybk") in hot_inds:
                 rec["score"] += 1.0
             swing_candidates.append(rec)
+        if (0.0 <= ma55_dist <= 8.0) and ma55_up and (2.5 <= pct <= 7.5) and (vr >= 2.0) and (close_pos >= 0.65) and (amt >= 5e8):
+            uzi_low_picks.append(rec)
+            tags.append("UZI低位倍量")
+        daily_pcts = c.pct_change() * 100.0
+        lu_2_4 = (daily_pcts.iloc[-5:-1] >= zt_th).any() if len(daily_pcts) >= 6 else False
+        if lu_2_4 and (-3.5 <= pct <= 3.5) and (vr <= 0.85) and (ma55_dist <= 12.0) and (close_now > ma10) and (amt >= 4e8):
+            apron_picks.append(rec)
+            tags.append("Sequoia停机坪")
+        lu_5_18 = (daily_pcts.iloc[-19:-4] >= zt_th).any() if len(daily_pcts) >= 20 else False
+        near_ma10_20 = (-2.0 <= dist_ma10 <= 3.0) or (-2.0 <= dist_ma20 <= 3.0)
+        if lu_5_18 and near_ma10_20 and (-4.0 <= pct <= 3.0) and (vr <= 0.85) and (ma55_dist <= 12.0) and (amt >= 4e8):
+            dragon_pullback_picks.append(rec)
+            tags.append("龙回头缩量踩线")
+        if ((pct_3d <= -8.0) or (pct_5d <= -12.0)) and (close_pos >= 0.50 or pct >= -1.5) and (amt >= 5e8) and (ma55_dist <= 5.0):
+            b_rebound_picks.append(rec)
+            tags.append("核心急跌B反")
 
         if (pct >= zt_th) and (close_now >= high_now * 0.995) and (amt >= 4e8):
             if zt_info:
@@ -450,7 +472,7 @@ def main() -> None:
     panic_active = panic_oversold_active or panic_20cm_active
     panic_radar_status = "TRIGGERED" if panic_active else "NORMAL"
 
-    for lst in (swing_candidates, opt_dragon2b, opt_short2, uzi_picks):
+    for lst in (swing_candidates, opt_dragon2b, opt_short2, uzi_picks, apron_picks, uzi_low_picks, dragon_pullback_picks, b_rebound_picks):
         for r in lst:
             r["final_score"] = r["score"] + max(0, len(hit_tags.get(r["tx"], [])) - 1) * 1.5
         lst.sort(key=lambda x: x["final_score"], reverse=True)
@@ -488,27 +510,27 @@ def main() -> None:
     swing_pos_hint = f"建议首仓 {min(10, int(cash_pct))}%" if cash_pct >= 5 else "当前总仓偏高，须先减旧仓再开≤10%"
     dragon_pos_hint = f"严格轻仓 ≤{min(5, int(cash_pct))}%" if cash_pct >= 5 else "须先腾出5%现金再试探"
 
-    swing_added = 0
-    if swing_env_allow:
-        swing_added += add_wl(resonance3_picks, "MULTI_RESONANCE", "产业波段·共振", 2, swing_pos_hint)
-        if swing_added < 2:
-            swing_added += add_wl(swing_candidates, "SWING_TREND", "产业波段·趋势", 2 - swing_added, swing_pos_hint)
-    elif resonance3_picks:
-        swing_added += add_wl(resonance3_picks, "MULTI_RESONANCE", "产业波段·弱市强共振", 1, f"弱市严控 ≤{min(8, int(cash_pct))}%")
-
-    dragon_added = 0
-    if dragon_env_allow and len(new_wl) < MAX_DAILY_PICKS:
-        if opt_dragon2b:
-            dragon_added += add_wl(opt_dragon2b, "DRAGON_2B", "短线擒龙·二板确认", 1, dragon_pos_hint)
-        elif clean_first_boards:
-            dragon_added += add_wl(clean_first_boards, "DRAGON_1B", "短线擒龙·顺风早板", 1, dragon_pos_hint)
+    swing_added, dragon_added = 0, 0
+    if bull_env or growth_etf_bull:
+        swing_added += add_wl(uzi_low_picks, "UZI_LOW_VOL", "V3.5·UZI低位倍量", 1, swing_pos_hint)
+        if len(new_wl) < MAX_DAILY_PICKS:
+            dragon_added += add_wl(apron_picks, "SEQUOIA_APRON", "V3.5·Sequoia停机坪", 1, dragon_pos_hint)
+        if len(new_wl) < MAX_DAILY_PICKS:
+            swing_added += add_wl(resonance3_picks or swing_candidates, "SWING_TREND", "V3.5·低位波段趋势", MAX_DAILY_PICKS - len(new_wl), swing_pos_hint)
+    else:
+        weak_pos = f"弱市轻仓 ≤{min(8, max(5, int(cash_pct)))}%（可优先由弱势旧仓置换）"
+        swing_added += add_wl(b_rebound_picks, "CORE_B_REBOUND", "V3.5·核心急跌B反", 1, weak_pos)
+        if len(new_wl) < MAX_DAILY_PICKS:
+            dragon_added += add_wl(dragon_pullback_picks, "DRAGON_PULLBACK", "V3.5·龙回头缩量踩线", 1, weak_pos)
+        if len(new_wl) < MAX_DAILY_PICKS and uzi_low_picks:
+            swing_added += add_wl(uzi_low_picks, "UZI_LOW_VOL", "V3.5·UZI低位倍量", 1, weak_pos)
 
     cash_day = len(new_wl) == 0
 
     atomic_write_json(
         WATCHLIST_PATH,
         {
-            "version": "V3.4",
+            "version": "V3.5.2",
             "mode": "MA55_SWING_DRAGON",
             "generated_date": latest_date,
             "data_source": data_source,
@@ -577,25 +599,34 @@ def main() -> None:
 
     short_dt = latest_date[5:] if len(latest_date) >= 10 else latest_date
     if cash_day:
-        headline = f"盘后V3.4｜空仓观望 ({short_dt})"
+        headline = f"盘后V3.5.2｜空仓观望 ({short_dt})"
         action_block = f"- 今日 **0 只**新开仓标的，以存量持仓结构与风险观察为主（总仓位约 **{total_pos_pct:.0f}%** / 现金约 **{cash_pct:.0f}%**）。"
     else:
-        headline = f"盘后V3.4｜精选{len(new_wl)}只 ({short_dt})"
+        headline = f"盘后V3.5.2｜精选{len(new_wl)}只 ({short_dt})"
         action_block = "\n\n".join(
             f"- **{x['name']}**（`{x['tx_code']}`）｜**{x['tier_label']}**｜{x['suggested_pos']}\n  命中：{x['tag']}"
             for x in new_wl
         )
 
-    overview_block = "\n".join(
-        [
-            f"- **数据日期**：{latest_date}（覆盖 {scanned_ok} 只｜耗时 {time.time()-t0:.0f}s）",
-            f"- **仓位基准**：总持仓约 **{total_pos_pct:.0f}%** / 现金约 **{cash_pct:.0f}%**",
-            f"- **大盘环境**：{env_label}",
-            f"- **短线情绪**：{sentiment['summary_line']}",
-            f"- **恐慌雷达**：{panic_banner}",
-            f"- **美股参考**：{us_line}",
-        ]
-    )
+    ov_lines = [
+        f"- **数据日期**：{latest_date}（耗时 {time.time()-t0:.0f}s）",
+        f"- **仓位基准**：总持仓约 **{total_pos_pct:.0f}%** / 现金约 **{cash_pct:.0f}%**",
+        f"- **大盘环境**：{env_label}",
+        f"- **短线情绪**：{sentiment['summary_line']}",
+    ]
+    if panic_active:
+        ov_lines.append(f"- **恐慌雷达**：{panic_banner}")
+    ov_lines.append(f"- **美股参考**：{us_line}")
+    ov_lines.append("- **V3.5风控红线**：允许原仓位内做T｜单票浮亏超 **-8%** 禁加仓熔断｜**-12%** 硬止血")
+    overview_block = "\n".join(ov_lines)
+    weak_holds = [s["name"] for s in core_trends if pos_weights.get(s["tx_code"], 0.0) > 0 and not s.get("allow_pos_t", False)]
+    if weak_holds and new_wl:
+        rebalance_tip = (
+            f"- **跨板块去弱留强建议**：当前偏弱持仓（{'、'.join(weak_holds)}）可借盘中反抽至 60m MA55 附近分批减仓，"
+            f"腾出资金置换至明日 V3.5 低位信号（{'、'.join(x['name'] for x in new_wl)}），不额外拉高总仓位。"
+        )
+    else:
+        rebalance_tip = "- 暂无跨板块强制调仓建议，按现有仓位节奏与反T/止损线执行。"
 
     report = "\n\n".join(
         [
@@ -605,13 +636,17 @@ def main() -> None:
             trend_block,
             f"### 二、明日 09:15 实盘观察池（{len(new_wl)}/{MAX_DAILY_PICKS} 只）",
             action_block,
-            "### 三、盘面参考池（仅感知主线，不自动开仓）",
-            f"#### 1. 产业主线波段候选（共 {len(swing_candidates)} 只）",
-            fmt(swing_candidates, 3),
-            f"#### 2. 短线擒龙·二板确认（门控：{'开启' if dragon_env_allow else '关闭'}｜共 {len(opt_dragon2b)} 只）",
-            fmt(opt_dragon2b, 3, show_zt=True),
-            f"#### 3. 短线擒龙·干净早首板（共 {len(opt_short2)} 只）",
-            fmt(opt_short2, 3, show_zt=True),
+            "### 三、跨板块调仓建议",
+            rebalance_tip,
+            "### 四、V3.5 非追高参考池（距MA55≤12%｜已屏蔽北交所30cm）",
+            f"#### 1. UZI 低位倍量（共 {len(uzi_low_picks)} 只）",
+            fmt(uzi_low_picks, 3),
+            f"#### 2. Sequoia 停机坪（共 {len(apron_picks)} 只）",
+            fmt(apron_picks, 3),
+            f"#### 3. 龙回头缩量踩线（共 {len(dragon_pullback_picks)} 只）",
+            fmt(dragon_pullback_picks, 3),
+            f"#### 4. 核心活跃股急跌 B 反（共 {len(b_rebound_picks)} 只）",
+            fmt(b_rebound_picks, 3),
         ]
     )
 
