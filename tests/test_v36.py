@@ -63,5 +63,20 @@ class V36UnitTest(unittest.TestCase):
         self.assertEqual(sm.to_em_secid("688521.SH"), "1.688521")
 
 
+
+    def test_collect_target_codes_core_pool_sources(self):
+        targets = sm.collect_target_codes(
+            full_market=False,
+            include_market_hot=True,
+            zt_fetcher=lambda: [("002268", "电科网安"), ("688489", "三未信安")],
+            sector_fetcher=lambda: [("688489", "三未信安"), ("300502", "新易盛")],
+        )
+        sids = [sid for sid, _ in targets]
+        self.assertIn("0.002268", sids)
+        self.assertIn("1.688489", sids)
+        self.assertIn("0.300502", sids)
+        self.assertEqual(len(sids), len(set(sids)))
+
+
 if __name__ == "__main__":
     unittest.main()

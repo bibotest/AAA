@@ -227,28 +227,106 @@ def simulate_holding_v36(
     }
 
 
-def collect_target_codes(full_market: bool = False) -> list[tuple[str, str]]:
-    """收集待拉取标的清单：(secid, label)。"""
+def fetch_today_zt_codes(trade_date: str | None = None, max_count: int = 90) -> list[tuple[str, str]]:
+    """拉取当日沪深非 ST 涨停池（按连板数+成交额排序，最多取 max_count 只）。"""
+    date_ymd = (trade_date or datetime.now(BJ_TZ).strftime("%Y%m%d")).replace("-", "")[:8]
+    try:
+        from sentiment_pool import _fetch_em_pool
+        pool = _fetch_em_pool("getTopicZTPool", date_ymd, pagesize=300)
+    except Exception:
+        return []
+    rows = []
+    for item in pool:
+        code6 = str(item.get("c") or "").zfill(6)
+        name = str(item.get("n") or code6).strip()
+        if not code6.startswith(("00", "30", "60", "68")) or "ST" in name.upper():
+            continue
+        lbc = int(item.get("lbc") or 1)
+        amt = float(item.get("amount") or 0.0)
+        rows.append((lbc, amt, code6, name))
+    rows.sort(key=lambda x: (x[0], x[1]), reverse=True)
+    return [(c, n) for _, _, c, n in rows[:max_count]]
+
+
+def fetch_hot_sector_leader_codes(top_boards: int = 6, per_board: int = 6) -> list[tuple[str, str]]:
+    """拉取当日涨幅前排行业/概念板块的活跃领涨成分股（额>=1.5亿，非ST）。"""
+    try:
+        from sector_radar import fetch_board_constituents, fetch_top_sectors
+        boards = fetch_top_sectors(pz=25)
+    except Exception:
+        return []
+    picked_boards = [b for b in boards if b.get("pct", 0.0) >= 1.5][:top_boards] or boards[:top_boards]
+    out: list[tuple[str, str]] = []
+    for b in picked_boards:
+        try:
+            cons = fetch_board_constituents(b["code"], pz=25)
+        except Exception:
+            continue
+        added = 0
+        for s in cons:
+            if float(s.get("amt_yi") or 0.0) < 1.5:
+                continue
+            out.append((s["code"], s.get("name") or s["code"]))
+            added += 1
+            if added >= per_board:
+                break
+        time.sleep(0.25)
+    return out
+
+
+def collect_target_codes(
+    full_market: bool = False,
+    *,
+    include_market_hot: bool = True,
+    zt_fetcher: Callable[[], list[tuple[str, str]]] | None = None,
+    sector_fetcher: Callable[[], list[tuple[str, str]]] | None = None,
+) -> list[tuple[str, str]]:
+    """收集待拉取标的清单：(secid, label)。默认核心池=持仓+观察池+当日涨停+异动板块前排。"""
     seen: set[str] = set()
     targets: list[tuple[str, str]] = []
 
-    def add(code: str, label: str = "") -> None:
+    def add(code: str, label: str = "") -> bool:
+        if not code:
+            return False
         sid = to_em_secid(code)
         if sid not in seen:
             seen.add(sid)
             targets.append((sid, label or code))
+            return True
+        return False
 
+    c_hold = c_wl = c_zt = c_sec = 0
     if cfg is not None:
         for h in getattr(cfg, "HOLDINGS", []) or []:
-            add(h["tx_code"], h.get("name", h["tx_code"]))
+            if add(h.get("tx_code", ""), h.get("name", h.get("tx_code", ""))):
+                c_hold += 1
         wl_path = getattr(cfg, "WATCHLIST_PATH", "")
         if wl_path and os.path.exists(wl_path):
             try:
                 wl = json.loads(Path(wl_path).read_text(encoding="utf-8"))
-                for w in wl.get("watchlist", []):
-                    add(w["tx_code"], w.get("name", w["tx_code"]))
+                wl_items = wl.get("items") if isinstance(wl, dict) else None
+                if not wl_items and isinstance(wl, dict):
+                    wl_items = wl.get("watchlist", [])
+                for w in wl_items or []:
+                    code = w.get("tx_code") or w.get("code") or w.get("symbol") or ""
+                    if add(code, w.get("name", code)):
+                        c_wl += 1
             except Exception:
                 pass
+
+    if not full_market and include_market_hot:
+        _zt_fn = zt_fetcher or fetch_today_zt_codes
+        _sec_fn = sector_fetcher or fetch_hot_sector_leader_codes
+        for code, name in _zt_fn() or []:
+            if add(code, name):
+                c_zt += 1
+        for code, name in _sec_fn() or []:
+            if add(code, name):
+                c_sec += 1
+        print(
+            f"[分钟复盘] 核心池构成：持仓 {c_hold} + 观察池 {c_wl} + 当日涨停 {c_zt} + 异动板块前排 {c_sec} = 共 {len(targets)} 只",
+            flush=True,
+        )
 
     if full_market and cfg is not None:
         db_path = getattr(cfg, "DB_PATH", "")
