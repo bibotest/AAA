@@ -178,6 +178,33 @@ def fetch_1m_bars(secid: str, retries: int = 2, base_sleep: float = 0.5) -> tupl
     raise RuntimeError(f"拉取 {secid}({tx}) 失败: {last_err}")
 
 
+def resample_ashare_60m(df: pd.DataFrame) -> pd.DataFrame:
+    """按 A 股连续竞价时段合成标准 4 根 60m K 线（10:30 / 11:30 / 14:00 / 15:00），过滤盘前/盘后杂点。"""
+    if df.empty or "dt" not in df.columns:
+        return pd.DataFrame()
+    tmp = df.copy()
+    hm = tmp["dt"].dt.hour * 100 + tmp["dt"].dt.minute
+    def _bucket(v: int) -> str:
+        if 930 <= v <= 1030:
+            return "10:30"
+        if 1031 <= v <= 1130:
+            return "11:30"
+        if 1300 <= v <= 1400:
+            return "14:00"
+        if 1401 <= v <= 1500:
+            return "15:00"
+        return ""
+    tmp["b60"] = [(_bucket(int(x))) for x in hm]
+    tmp = tmp[tmp["b60"] != ""]
+    if tmp.empty:
+        return pd.DataFrame()
+    tmp["bar_time"] = tmp["dt"].dt.strftime("%Y-%m-%d") + " " + tmp["b60"]
+    agg = {"open": "first", "high": "max", "low": "min", "close": "last", "vol": "sum", "amt": "sum"}
+    out = tmp.groupby("bar_time", sort=True).agg(agg)
+    out.index = pd.to_datetime(out.index)
+    return out
+
+
 def parse_and_analyze_1m(klines: list[str], target_date: str | None = None) -> dict[str, Any] | None:
     """解析 1 分钟 K 线并合成 5m/15m/60m 统计指标（VWAP、均价上方占比、5m最大脉冲、日内高低时点）。"""
     rows = []
@@ -203,12 +230,12 @@ def parse_and_analyze_1m(klines: list[str], target_date: str | None = None) -> d
     df["vwap"] = vwap_share if use_share else vwap_hand
     df["vwap_dev"] = (df["close"] / df["vwap"] - 1.0) * 100.0
 
-    # 合成 5m / 15m / 60m 周期（纯内存重采样，零额外网络请求）
+    # 合成 5m / 15m / 标准 A 股 4 根 60m 周期（10:30 / 11:30 / 14:00 / 15:00）
     idx = df.set_index("dt")
     agg = {"open": "first", "high": "max", "low": "min", "close": "last", "vol": "sum", "amt": "sum"}
     bars_5m = idx.resample("5min", label="right", closed="right").agg(agg).dropna()
     bars_15m = idx.resample("15min", label="right", closed="right").agg(agg).dropna()
-    bars_60m = idx.resample("60min", label="right", closed="right").agg(agg).dropna()
+    bars_60m = resample_ashare_60m(df)
 
     open_p = float(df["open"].iloc[0])
     close_p = float(df["close"].iloc[-1])
@@ -588,42 +615,39 @@ def run_daily_minute_review(
     if holdings_list and not pos_shares_map:
         print("[分钟复盘] 提示：config.py 尚未配置 POSITION_SHARES，持仓回测暂按百分比估算。", flush=True)
 
-    # 先读取 trend_model_lab 的标准快照（含 rebound / allow_pos_t），再叠加盘中基线与真实昨收缩放
+    # 读取严格 before_date=today 的盘前趋势基线；历史缓存回放时不拉今日实时行情，避免污染昨收
     baselines_by_sid: dict[str, dict[str, Any]] = {}
-    snaps_by_tx: dict[str, dict[str, Any]] = {}
-    try:
-        from trend_model_lab import get_core_trend_snapshot
-
-        db_p = getattr(cfg, "DB_PATH", "") if cfg else ""
-        if db_p and os.path.exists(db_p):
-            for h in holdings_list:
-                snap = get_core_trend_snapshot(db_p, h["tx_code"])
-                if isinstance(snap, dict):
-                    snaps_by_tx[h["tx_code"]] = dict(snap)
-                    baselines_by_sid[to_em_secid(h["tx_code"])] = dict(snap)
-    except Exception:
-        pass
-
+    is_hist_replay = (cached_df is not None) or (today != datetime.now(BJ_TZ).strftime("%Y-%m-%d"))
     try:
         from intraday_minute_monitor import load_intraday_trend_baselines, fetch_a_quotes
 
         raw_bl = load_intraday_trend_baselines(before_date=today) or {}
-        quotes = fetch_a_quotes([h["tx_code"] for h in holdings_list]) if holdings_list else {}
+        quotes = {} if is_hist_replay else (fetch_a_quotes([h["tx_code"] for h in holdings_list]) if holdings_list else {})
+        db_p = getattr(cfg, "DB_PATH", "") if cfg else ""
+        raw_pc_map: dict[str, float] = {}
+        if db_p and os.path.exists(db_p):
+            with closing(sqlite3.connect(db_p)) as _conn:
+                for h in holdings_list:
+                    tx = h["tx_code"]
+                    sym = tx[2:] + (".SH" if tx.startswith("sh") else ".SZ")
+                    row = _conn.execute(
+                        "SELECT raw_close FROM minute_bars WHERE symbol=? AND trade_date<? AND raw_close>0 ORDER BY bar_time DESC LIMIT 1",
+                        (sym, today),
+                    ).fetchone()
+                    if row and row[0]:
+                        raw_pc_map[tx] = float(row[0])
         for h in holdings_list:
             tx = h["tx_code"]
             sid = to_em_secid(tx)
-            snap = snaps_by_tx.get(tx) or {}
-            b = dict(snap)
-            b.update(dict(raw_bl.get(tx) or {}))
-            # 读取 structure 嵌套字典与真实后复权均线字段
+            b = dict(raw_bl.get(tx) or {})
             struct = b.get("structure") if isinstance(b.get("structure"), dict) else {}
             phase_txt = str(struct.get("phase") or b.get("phase") or b.get("stage") or "")
             phase_rebound = ("B反" in phase_txt) and ("走弱" not in phase_txt) and ("失守" not in phase_txt)
-            b["rebound"] = bool(struct.get("rebound") or b.get("rebound") or snap.get("rebound") or phase_rebound)
-            b["allow_pos_t"] = bool(b.get("allow_pos_t") or snap.get("allow_pos_t"))
+            b["rebound"] = bool(struct.get("rebound") or b.get("rebound") or phase_rebound)
+            b["allow_pos_t"] = bool(b.get("allow_pos_t"))
             q = quotes.get(tx) or {}
-            real_pc = float(q.get("prev_close") or 0.0)
-            hfq_c = float(b.get("close") or b.get("prev_close") or b.get("last_close") or snap.get("prev_close") or 0.0)
+            real_pc = float(q.get("prev_close") or raw_pc_map.get(tx) or 0.0)
+            hfq_c = float(b.get("close") or b.get("prev_close") or b.get("last_close") or 0.0)
             if real_pc > 0:
                 scale = (real_pc / hfq_c) if hfq_c > 0 else 1.0
                 b["prev_close"] = real_pc

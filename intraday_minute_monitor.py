@@ -303,6 +303,84 @@ def is_watchlist_fresh(gen_dt: str, today_str: str) -> tuple[bool, str]:
     return True, f"有效({gen_dt})"
 
 
+def ensure_etf_minutes_synced(db_path: str = DB_PATH) -> bool:
+    """若本地 ETF 日线或 15m/60m 分钟库落后于股票日线，自动调用 tools/sync_etf_and_minutes.py 补齐。"""
+    if not db_path or not os.path.exists(db_path):
+        return False
+    need_sync = False
+    try:
+        conn = sqlite3.connect(db_path)
+        try:
+            d_max = conn.execute("SELECT MAX(trade_date) FROM daily_bars").fetchone()[0] or ""
+            e_max = conn.execute("SELECT MAX(trade_date) FROM etf_daily_bars").fetchone()[0] or ""
+            m60 = conn.execute("SELECT MAX(trade_date) FROM minute_bars WHERE period='60m'").fetchone()[0] or ""
+            m15 = conn.execute("SELECT MAX(trade_date) FROM minute_bars WHERE period='15m'").fetchone()[0] or ""
+            if d_max and (e_max < d_max or m60 < d_max or m15 < d_max):
+                need_sync = True
+                print(f"[自动补数] 检测到本地库滞后(日线 {d_max}｜ETF {e_max}｜60m {m60}｜15m {m15})，正在自动同步...", flush=True)
+        finally:
+            conn.close()
+    except Exception:
+        need_sync = True
+    if not need_sync:
+        return True
+    sync_script = os.path.join(BASE_DIR, "tools", "sync_etf_and_minutes.py")
+    if not os.path.exists(sync_script):
+        sync_script = os.path.join(BASE_DIR, "sync_etf_and_minutes.py")
+    if not os.path.exists(sync_script):
+        print("[自动补数告警] 未找到 tools/sync_etf_and_minutes.py！", flush=True)
+        return False
+    try:
+        import subprocess
+        res = subprocess.run([sys.executable, sync_script], check=False, timeout=120)
+        return res.returncode == 0
+    except Exception as exc:
+        print(f"[自动补数告警] 同步异常: {exc}", flush=True)
+        return False
+
+
+def evaluate_ma55_break_transition(
+    st: dict,
+    *,
+    d_ok_now: bool,
+    m60_ok_now: bool,
+    m15_ok_now: bool,
+    is_60m_bar: bool,
+    price: float,
+    m60_ma_live: float,
+    d_ma_live: float,
+) -> tuple[bool, str, str, str]:
+    """更新 MA55 实时状态并判断是否触发破位防守（修复连续两根 60m 破位漏报，收复后自动重置）。"""
+    prev_d_ok = bool(st.get("d_ok", st.get("c_sig") == "HOLD"))
+    prev_state = str(st.get("state", "趋势结束(空仓)"))
+    if is_60m_bar and m60_ma_live > 0:
+        if price < m60_ma_live:
+            st["below60_cnt"] = int(st.get("below60_cnt", 0)) + 1
+        else:
+            st["below60_cnt"] = 0
+            st["below60_alerted"] = False
+    new_state = classify_four_states(d_ok_now, m60_ok_now, m15_ok_now)
+    new_c = "HOLD" if (d_ok_now and m60_ok_now) else "CASH"
+    new_d = "HOLD" if (d_ok_now and m60_ok_now and m15_ok_now) else "CASH"
+    st.update({
+        "state": new_state,
+        "c_sig": new_c,
+        "d_sig": new_d,
+        "d_ok": d_ok_now,
+        "ma55_60m": m60_ma_live,
+        "ma55_d": d_ma_live,
+        "allow_pos_t": new_state in ("趋势持有/共振", "趋势持有(短调)"),
+    })
+    break_daily = prev_d_ok and (not d_ok_now)
+    break_60m = (int(st.get("below60_cnt", 0)) >= 2) and (not bool(st.get("below60_alerted", False)))
+    if break_daily or break_60m:
+        if break_60m:
+            st["below60_alerted"] = True
+        reason = "跌破日线MA55" if break_daily else f"连续{st['below60_cnt']}根60m跌破60m MA55"
+        return True, reason, prev_state, new_state
+    return False, "", prev_state, new_state
+
+
 def load_intraday_trend_baselines(before_date: str | None = None) -> dict[str, dict]:
     if not os.path.exists(DB_PATH):
         return {}
@@ -714,6 +792,7 @@ def run_monitor_loop() -> None:
     sec_prev_pct: dict[str, float] = {}
     low_pos_ma55_map: dict[str, float] = {}
     premarket_attempt = 0.0
+    postclose_min_running = False
     started = datetime.now(BJ_TZ)
     print(f'[{started:%Y-%m-%d %H:%M:%S}] 分钟级盯盘 V3.4 已启动', flush=True)
     if started.weekday() >= 5 or not (910 <= started.hour * 100 + started.minute < 925):
@@ -731,6 +810,7 @@ def run_monitor_loop() -> None:
             pos_weights = get_pos_weights()
             total_pos = sum(pos_weights.values())
             cash_pct = max(0.0, 100.0 - total_pos)
+            ensure_etf_minutes_synced(DB_PATH)
             trend_baselines = load_intraday_trend_baselines()
             prev_td = latest_prev_trade_date(today_str)
             etf_avg20 = None
@@ -739,11 +819,16 @@ def run_monitor_loop() -> None:
             nga_cookie = get_nga_cookie()
             live_trend_state = {}
             for code, b in trend_baselines.items():
+                b_cnt = int(b.get("below60_cnt", 0))
                 live_trend_state[code] = {
                     "state": b.get("state", "趋势结束(空仓)"),
                     "c_sig": b.get("model_C_d55_60m55", "CASH"),
                     "d_sig": b.get("model_D_3tf", "CASH"),
-                    "below60_cnt": int(b.get("below60_cnt", 0)),
+                    "d_ok": bool(b.get("d_above_ma55", False)),
+                    "below60_cnt": b_cnt,
+                    "below60_alerted": b_cnt >= 2,
+                    "ma55_60m": 0.0,
+                    "ma55_d": 0.0,
                     "allow_pos_t": bool(b.get("allow_pos_t", False)),
                     "m60_closes": list(b.get("m60_tail_closes", [])),
                     "m15_closes": list(b.get("m15_tail_closes", [])),
@@ -773,14 +858,19 @@ def run_monitor_loop() -> None:
             except Exception as _nga_exc:
                 print(f"[{now.strftime('%H:%M:%S')}] NGA 狼楼盘前/盘后轮询异常: {_nga_exc}", flush=True)
 
-        if now.weekday() < 5 and 1700 <= hm <= 1715 and not daily_state.get('postclose_min_done'):
-            daily_state['postclose_min_done'] = True
-            save_daily_state(daily_state)
-            threading.Thread(
-                target=run_daily_minute_review,
-                kwargs={'full_market': False, 'keep_raw': True, 'push_fn': push_wechat},
-                daemon=True,
-            ).start()
+        if now.weekday() < 5 and 1700 <= hm <= 1715 and not daily_state.get('postclose_min_done') and not postclose_min_running:
+            postclose_min_running = True
+            def _run_postclose_task(_st=daily_state):
+                nonlocal postclose_min_running
+                try:
+                    run_daily_minute_review(full_market=False, keep_raw=True, push_fn=push_wechat)
+                    _st['postclose_min_done'] = True
+                    save_daily_state(_st)
+                except Exception as _pc_exc:
+                    print(f"[17:00自动复盘异常，稍后可重试] {_pc_exc}", flush=True)
+                finally:
+                    postclose_min_running = False
+            threading.Thread(target=_run_postclose_task, daemon=True).start()
 
         if now.weekday() >= 5 or not ((915 <= hm <= 1131) or (1300 <= hm <= 1501)):
             time.sleep(30)
@@ -1054,22 +1144,24 @@ def run_monitor_loop() -> None:
 
                 if is_60m_bar and m60_ma_live > 0:
                     st["m60_closes"].append(q["price"] / scale)
-                    st["below60_cnt"] = (st["below60_cnt"] + 1) if (q["price"] < m60_ma_live) else 0
                 if is_15m_bar and m15_ma_live > 0:
                     st["m15_closes"].append(q["price"] / scale)
 
-                prev_state, prev_c, prev_d = st["state"], st["c_sig"], st["d_sig"]
-                new_state = classify_four_states(d_ok_now, m60_ok_now, m15_ok_now)
-                new_c = "HOLD" if (d_ok_now and m60_ok_now) else "CASH"
-                new_d = "HOLD" if (d_ok_now and m60_ok_now and m15_ok_now) else "CASH"
-                st.update({
-                    "state": new_state, "c_sig": new_c, "d_sig": new_d,
-                    "allow_pos_t": new_state in ("趋势持有/共振", "趋势持有(短调)"),
-                })
+                prev_d = st["d_sig"]
+                should_break, reason, prev_state, new_state = evaluate_ma55_break_transition(
+                    st,
+                    d_ok_now=d_ok_now,
+                    m60_ok_now=m60_ok_now,
+                    m15_ok_now=m15_ok_now,
+                    is_60m_bar=is_60m_bar,
+                    price=q["price"],
+                    m60_ma_live=m60_ma_live,
+                    d_ma_live=d_ma_live,
+                )
+                new_d = st["d_sig"]
 
                 pw = pos_weights.get(code, 0.0)
-                if prev_c == "HOLD" and (st["below60_cnt"] >= 2 or not d_ok_now):
-                    reason = "跌破日线MA55" if not d_ok_now else f"连续{st['below60_cnt']}根60m跌破60m MA55"
+                if should_break:
                     cut_txt = f"建议立即减仓 {max(5.0, round(pw/2.0)):.0f}%（约当前 {pw:.0f}% 持仓的一半）或清仓" if pw > 0 else "观察防守"
                     if push_with_cooldown(
                         daily_state, f"ma55_break_{code}",
@@ -1204,10 +1296,12 @@ def run_monitor_loop() -> None:
                 continue
 
             is_etf_h = code.startswith(("sh5", "sz1"))
-            m60_ma55 = float(st.get("ma55_60m") or 0.0)
-            d_ma55 = float(st.get("ma55_d") or 0.0)
             h_base = trend_baselines.get(code, {})
-            hi10 = float(h_base.get("hi10") or 0.0)
+            h_scale = (q["prev_close"] / h_base["close"]) if (h_base.get("close", 0) > 0 and q.get("prev_close", 0) > 0) else 1.0
+            m60_ma55 = float(st.get("ma55_60m") or 0.0) or (float(h_base.get("m60_ma55_hfq") or 0.0) * h_scale)
+            d_ma55 = float(st.get("ma55_d") or 0.0) or (float(h_base.get("d_ma55_hfq") or 0.0) * h_scale)
+            raw_hi10 = float((h_base.get("structure") or {}).get("upper") or h_base.get("hi10") or 0.0)
+            hi10 = raw_hi10 * h_scale if raw_hi10 > 0 else 0.0
             d5_h = float(delta5_map.get(code, 0.0))
             t_rec = daily_state.setdefault("open_pos_t", {}).get(code)
             if t_rec and not t_rec.get("sent_exit") and float(t_rec.get("price", 0.0)) > 0:
@@ -1418,6 +1512,7 @@ def run_monitor_loop() -> None:
 def main() -> None:
     if '--premarket-once' in sys.argv:
         today = datetime.now(BJ_TZ).date().isoformat()
+        ensure_etf_minutes_synced(DB_PATH)
         if not send_premarket(today, load_intraday_trend_baselines(), preview=True):
             raise SystemExit(1)
         return

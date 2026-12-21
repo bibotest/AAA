@@ -156,5 +156,57 @@ class V36UnitTest(unittest.TestCase):
         self.assertIn("1.605118", secids)
 
 
+    def test_ma55_60m_two_bar_break_alerts_once_and_resets(self) -> None:
+        import intraday_minute_monitor as imm
+        st = {"state": "趋势持有/共振", "c_sig": "HOLD", "d_sig": "HOLD", "d_ok": True, "below60_cnt": 0, "below60_alerted": False}
+        # Bar 1 below 60m MA55 -> no alert yet, c_sig flips CASH
+        trig1, _, _, _ = imm.evaluate_ma55_break_transition(
+            st, d_ok_now=True, m60_ok_now=False, m15_ok_now=False,
+            is_60m_bar=True, price=99.0, m60_ma_live=100.0, d_ma_live=95.0,
+        )
+        self.assertFalse(trig1)
+        self.assertEqual(st["below60_cnt"], 1)
+        self.assertEqual(st["ma55_60m"], 100.0)
+        self.assertEqual(st["ma55_d"], 95.0)
+        # Bar 2 below 60m MA55 -> MUST alert even though prev c_sig was CASH!
+        trig2, reason2, _, _ = imm.evaluate_ma55_break_transition(
+            st, d_ok_now=True, m60_ok_now=False, m15_ok_now=False,
+            is_60m_bar=True, price=98.5, m60_ma_live=100.0, d_ma_live=95.0,
+        )
+        self.assertTrue(trig2)
+        self.assertIn("连续2根60m", reason2)
+        # Bar 3 below 60m MA55 -> must NOT spam
+        trig3, _, _, _ = imm.evaluate_ma55_break_transition(
+            st, d_ok_now=True, m60_ok_now=False, m15_ok_now=False,
+            is_60m_bar=True, price=98.0, m60_ma_live=100.0, d_ma_live=95.0,
+        )
+        self.assertFalse(trig3)
+        # Recovery above 60m MA55 -> resets counter and alert flag
+        trig4, _, _, _ = imm.evaluate_ma55_break_transition(
+            st, d_ok_now=True, m60_ok_now=True, m15_ok_now=True,
+            is_60m_bar=True, price=101.0, m60_ma_live=100.0, d_ma_live=95.0,
+        )
+        self.assertFalse(trig4)
+        self.assertEqual(st["below60_cnt"], 0)
+        self.assertFalse(st["below60_alerted"])
+
+    def test_resample_ashare_60m_exactly_four_bars(self) -> None:
+        import pandas as pd
+        import sync_daily_minutes as sdm
+        times = [
+            "2026-12-21 09:25", "2026-12-21 09:30", "2026-12-21 10:30",
+            "2026-12-21 10:31", "2026-12-21 11:30", "2026-12-21 13:00",
+            "2026-12-21 14:00", "2026-12-21 14:01", "2026-12-21 15:00",
+            "2026-12-21 15:30",
+        ]
+        df = pd.DataFrame([
+            {"dt": pd.Timestamp(t), "open": 10.0, "high": 10.5, "low": 9.8, "close": 10.2, "vol": 100, "amt": 1000}
+            for t in times
+        ])
+        b60 = sdm.resample_ashare_60m(df)
+        self.assertEqual(len(b60), 4)
+        self.assertEqual([ts.strftime("%H:%M") for ts in b60.index], ["10:30", "11:30", "14:00", "15:00"])
+
+
 if __name__ == "__main__":
     unittest.main()
