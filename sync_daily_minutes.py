@@ -463,13 +463,31 @@ def run_daily_minute_review(
     sleep_sec: float = 0.35,
     push_fn: Callable[[str, str], bool] | None = None,
 ) -> Path:
-    """执行盘后分钟 K 拉取、分析、生成简报，并在默认模式下自动删除原始临时数据。"""
+    """?????? K ???????? V3.6 ???????? minute_cache/*.csv.gz?????????"""
     today = datetime.now(BJ_TZ).strftime("%Y-%m-%d")
-    tmp_dir = BASE_DIR / "tmp_minutes" / today
-    tmp_dir.mkdir(parents=True, exist_ok=True)
-    targets = collect_target_codes(full_market=full_market)
-    mode_lbl = "全市场" if full_market else "核心池"
-    print(f"[分钟复盘] 开始拉取 {today} {mode_lbl}（共 {len(targets)} 只，礼貌间隔 {sleep_sec}s）...", flush=True)
+    mode_lbl = "???" if full_market else "???"
+    cache_dir = BASE_DIR / "minute_cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    cache_path = cache_dir / f"minutes_1m_{today}_{'full' if full_market else 'core'}.csv.gz"
+
+    cached_df = None
+    if cache_path.exists() and not force_refresh:
+        try:
+            tmp_df = pd.read_csv(cache_path, dtype={"secid": str, "name": str, "ts": str})
+            if not tmp_df.empty:
+                cached_df = tmp_df
+        except Exception:
+            cached_df = None
+
+    if cached_df is not None:
+        targets = [
+            (str(sid), str(g["name"].iloc[0]) if "name" in g.columns else str(sid))
+            for sid, g in cached_df.groupby("secid", sort=False)
+        ]
+        print(f"[????] ?????? minute_cache/{cache_path.name}?? {len(targets)} ??????????", flush=True)
+    else:
+        targets = collect_target_codes(full_market=full_market)
+        print(f"[????] ???? {today} {mode_lbl}?? {len(targets)} ?????? {sleep_sec}s?...", flush=True)
 
     holdings_by_sid = {to_em_secid(h["tx_code"]): h for h in (getattr(cfg, "HOLDINGS", []) or [])} if cfg else {}
     pos_weights_map = (getattr(cfg, "POSITION_WEIGHTS", None) or {}) if cfg else {}
@@ -494,6 +512,7 @@ def run_daily_minute_review(
             }
     except Exception as _be:
         print(f"[????] ??????: {_be}", flush=True)
+
     holding_sims: list[tuple[str, dict[str, Any]]] = []
     summaries: list[dict[str, Any]] = []
     frames: list[pd.DataFrame] = []
@@ -514,7 +533,6 @@ def run_daily_minute_review(
                 df_1m = res.pop("df_1m")
                 res["secid"] = sid
                 res["name"] = name or label
-                # 若属于当前持仓，自动用当日 1 分钟 K 跑 V3.6 盘中做 T 回测
                 h_cfg = holdings_by_sid.get(sid)
                 if h_cfg is not None:
                     b_info = baselines_by_sid.get(sid, {})
@@ -542,19 +560,25 @@ def run_daily_minute_review(
                     frames.append(df_1m)
         except Exception as exc:
             failed += 1
-            print(f"  [跳过] {label}({sid}): {exc}", flush=True)
+            print(f"  [??] {label}({sid}): {exc}", flush=True)
         if cached_df is None and idx < len(targets):
             time.sleep(sleep_sec)
 
-    # 生成精简复盘报告（永久留存纯文本摘要，体积仅几 KB）
+    if keep_raw and frames and cached_df is None:
+        pd.concat(frames, ignore_index=True).to_csv(cache_path, index=False, compression="gzip")
+        print(f"[????] ???????: minute_cache/{cache_path.name}", flush=True)
+    elif (not keep_raw) and cache_path.exists():
+        cache_path.unlink(missing_ok=True)
+
     summaries.sort(key=lambda x: x["intraday_ret"], reverse=True)
     report_path = BASE_DIR / f"daily_minute_review_{today}.md"
+    cache_status = f"???? minute_cache/{cache_path.name}" if keep_raw else "???"
     lines = [
-        f"# {today} 盘后分钟 K 线复盘报告（{mode_lbl}）",
-        f"- 成功分析：**{len(summaries)}** 只｜失败跳过：{failed} 只",
-        f"- 原始分钟数据：{'已保留为 Parquet' if keep_raw else '分析完成后已自动清理'}",
+        f"# {today} ???? K ??????{mode_lbl}?",
+        f"- ?????**{len(summaries)}** ???????{failed} ?",
+        f"- ???????{cache_status}",
         "",
-        "| 标的 | 开 / 高(@时点) / 低(@时点) / 收 | 日内涨跌 | 均价上方占比 | 均价偏离区间 | 5m最大脉冲 | 成交额(亿) |",
+        "| ?? | ? / ?(@??) / ?(@??) / ? | ???? | ?????? | ?????? | 5m???? | ???(?) |",
         "| :--- | :--- | ---: | ---: | :--- | ---: | ---: |",
     ]
     for s in summaries[:40]:
@@ -567,34 +591,32 @@ def run_daily_minute_review(
         total_alpha = sum(s["t_alpha_acct"] for _, s in holding_sims)
         lines.extend([
             "",
-            f"## 持仓 V3.6 盘中分钟级策略回测（模拟做 T 合计账户增厚：{total_alpha:+.3f}%）",
+            f"## ?? V3.6 ????????????? T ???????{total_alpha:+.3f}%?",
             "",
-            "| 持仓 | 不动收益 | 模拟做T账户贡献 | 触发信号流水 |",
+            "| ?? | ???? | ???T???? | ?????? |",
             "| :--- | ---: | ---: | :--- |",
         ])
         for h_name, sim in holding_sims:
-            sig_txt = "；".join(sim["signals"]) if sim["signals"] else "全天静默"
+            sig_txt = "?".join(sim["signals"]) if sim["signals"] else "????"
             lines.append(f"| {h_name} | {sim['bh_ret']:+.2f}% | {sim['t_alpha_acct']:+.3f}% | {sig_txt} |")
     report_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
-    if keep_raw and frames:
-        pq_path = BASE_DIR / f"minutes_1m_{today}_{'full' if full_market else 'core'}.parquet"
-        pd.concat(frames, ignore_index=True).to_parquet(pq_path, index=False)
-        print(f"[分钟复盘] 已保存归档: {pq_path.name}", flush=True)
-
-    # 按用户要求：分析完后删除临时目录
-    if tmp_dir.exists():
-        shutil.rmtree(tmp_dir, ignore_errors=True)
-        print(f"[分钟复盘] 已自动清理临时分钟数据目录。", flush=True)
-
     if push_fn and summaries:
         top_lines = "\n".join(
-            f"- **{s['name']}**：日内 {s['intraday_ret']:+.2f}%｜均价上方 {s['above_vwap_pct']:.0f}%｜5m脉冲 {s['max_5m_jump']:+.2f}%"
+            f"- **{s['name']}**??? {s['intraday_ret']:+.2f}%????? {s['above_vwap_pct']:.0f}%?5m?? {s['max_5m_jump']:+.2f}%"
             for s in summaries[:6]
         )
+        sim_block = ""
+        if holding_sims:
+            tot_a = sum(s["t_alpha_acct"] for _, s in holding_sims)
+            sim_rows = "\n".join(
+                f"- **{hn}**??? {sm['bh_ret']:+.2f}%??T {sm['t_alpha_acct']:+.3f}%?{'?'.join(sm['signals']) if sm['signals'] else '??'}"
+                for hn, sm in holding_sims
+            )
+            sim_block = f"\n\n### ?? V3.6 ? T ????? {tot_a:+.3f}%?\n{sim_rows}"
         push_fn(
-            f"【17:00盘后分钟复盘】已分析 {len(summaries)} 只（{mode_lbl}）",
-            f"已完成 {today} 1m/5m/15m/60m 分钟级统计，原始临时数据已自动清理，报告已保存至 `{report_path.name}`。\n\n{top_lines}",
+            f"?17:00?????????? {len(summaries)} ??{mode_lbl}?",
+            f"??? {today} 1m/5m/15m/60m ???????????? `{report_path.name}`?\n\n{top_lines}{sim_block}",
         )
     return report_path
 
