@@ -29,3 +29,5 @@ intraday_monitor.pid
 .venv/
 __pycache__/
 .idea/
+wolf_monitor_state.json
+wolf_monitor.log

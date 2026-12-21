@@ -35,6 +35,7 @@ from datetime import datetime, timedelta, timezone
 import certifi
 import config as cfg
 from config import DB_PATH, HOLDINGS, JOURNAL_PATH, SECTORS, SERVERCHAN_KEY, WATCHLIST_PATH
+from nga_wolf_monitor import poll_wolf_updates
 from market_radars import (
     NATIONAL_TEAM_ETFS,
     evaluate_national_team_radar,
@@ -679,6 +680,13 @@ def run_monitor_loop() -> None:
             time.sleep(30)
             continue
 
+        if now.weekday() < 5 and ((900 <= hm < 915) or (1501 < hm <= 1505)) and (time.time() - last_nga_poll >= 60):
+            last_nga_poll = time.time()
+            try:
+                poll_wolf_updates(push_fn=push_wechat)
+            except Exception as _nga_exc:
+                print(f"[{now.strftime('%H:%M:%S')}] NGA 狼楼盘前/盘后轮询异常: {_nga_exc}", flush=True)
+
         if now.weekday() >= 5 or not ((915 <= hm <= 1131) or (1300 <= hm <= 1501)):
             time.sleep(30)
             continue
@@ -891,23 +899,13 @@ def run_monitor_loop() -> None:
                 body = "\n".join(f"- `[{h['time']}]`（{'/'.join(h['keywords'])}）{h['text']}" for h in cls_hits[:3])
                 push_wechat(f"【财联社快报】命中 {len(cls_hits)} 条关键词", body)
 
-        # 雷达 3：狼大 NGA 盘中发言监控（每 3 分钟轮询，仅用本地 config.py 的 NGA_COOKIE）
-        if nga_cookie and (now_ts - last_nga_poll >= 180):
+        # 雷达 3：狼大 NGA 盘中发言监控（每 60 秒轮询，自动维护访客 Cookie，免弹窗零配置）
+        if now_ts - last_nga_poll >= 60:
             last_nga_poll = now_ts
-            new_pid, nga_posts, nga_status = fetch_nga_author_updates(nga_cookie, int(daily_state.get("nga_last_pid", 0)))
-            if nga_status == "AUTH_EXPIRED" and not daily_state.get("nga_auth_warned"):
-                if push_wechat("【NGA监控提醒】登录 Cookie 已失效", "请在本地 `config.py` 中更新 `NGA_COOKIE` 后即可恢复狼大盘中发言推送。"):
-                    daily_state["nga_auth_warned"] = True
-                    save_daily_state(daily_state)
-            elif nga_status == "OK":
-                if new_pid != daily_state.get("nga_last_pid", 0):
-                    daily_state["nga_last_pid"] = new_pid
-                    save_daily_state(daily_state)
-                for p in nga_posts[:3]:
-                    push_wechat(
-                        f"【狼大新发言】({p['postdate']})",
-                        f"{p['content']}\n\n[查看原帖楼层]({p['url']})",
-                    )
+            try:
+                poll_wolf_updates(push_fn=push_wechat)
+            except Exception as _nga_exc:
+                print(f"[{now.strftime('%H:%M:%S')}] NGA 狼楼轮询异常（已忽略不阻塞行情）: {_nga_exc}", flush=True)
 
         # 盘中 60m / 15m MA55 节点推演与趋势切换预警
         is_60m_bar = (hm in BAR60_CLOSE_HM) and (hm not in daily_state["checked_60m"])
