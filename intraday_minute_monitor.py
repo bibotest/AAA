@@ -118,6 +118,41 @@ def _format_live_lot_hint(code: str, price: float, side: str, target_ratio: floa
     return f"｜实盘手数：{msg}" if msg else ""
 
 
+def _format_new_buy_lot_hint(code: str, price: float, target_acct_pct: float, quotes: dict) -> str:
+    """按账户估算总资金与目标仓位百分比，计算新开仓实盘可买股数。"""
+    if price <= 0 or target_acct_pct <= 0:
+        return ""
+    shares_map = get_pos_shares()
+    if not shares_map:
+        return ""
+    price_map = {k: float(v.get("price") or v.get("open") or 0.0) for k, v in quotes.items() if isinstance(v, dict)}
+    acct = estimate_account_yuan(shares_map, get_pos_weights(), price_map)
+    if acct <= 0:
+        return ""
+    _, msg = calc_buy_plan(code, price, acct * (target_acct_pct / 100.0))
+    return f"｜参考买入手数（{target_acct_pct:.0f}%仓位）：{msg}" if msg else ""
+
+
+def _pick_swap_candidates(quotes: dict, baselines: dict | None = None, max_n: int = 2) -> str:
+    """挑出当前最弱/偏防守的持仓，供确定性买点触发时优先卖弱换强。"""
+    cands: list[tuple[int, float, str]] = []
+    bmap = baselines or {}
+    for h in HOLDINGS:
+        code, nm = h["tx_code"], h["name"]
+        q = quotes.get(code)
+        if not q:
+            continue
+        pct = float(q.get("pct", q.get("gap_pct", 0.0)))
+        st = (bmap.get(code) or {}).get("structure") or {}
+        phase = str(st.get("phase", ""))
+        weak_rank = 0 if (st.get("broken") or "走弱" in phase or "破位" in phase) else 1
+        cands.append((weak_rank, pct, f"{nm}({pct:+.2f}%)"))
+    if not cands:
+        return ""
+    cands.sort(key=lambda x: (x[0], x[1]))
+    return "优先可卖弱势旧仓：" + "、".join(x[2] for x in cands[:max_n])
+
+
 
 def get_nga_cookie() -> str:
     return str(getattr(cfg, "NGA_COOKIE", "") or "").strip()
@@ -930,7 +965,10 @@ def run_monitor_loop() -> None:
             )
             if sec_rank:
                 lines.append("\n### 三、竞价领跑板块\n- " + "、".join(f"{n}({g:+.2f}%)" for g, n in sec_rank[:3]))
-            chi_auc = format_chi_auction_block(quotes, auction_snap, describe_auction)
+            chi_auc = format_chi_auction_block(
+                quotes, auction_snap, describe_auction,
+                cash_pct=cash_pct, swap_hint=_pick_swap_candidates(quotes, trend_baselines),
+            )
             if chi_auc:
                 lines.append(chi_auc)
             if push_wechat(f"09:25竞价落定｜09:30开盘策略 V3.5.2 ({today_str})", "\n".join(lines)):
@@ -1318,10 +1356,12 @@ def run_monitor_loop() -> None:
                         save_daily_state(daily_state)
                         log_signal("OPEN_BREAKOUT", code, name, q["price"], q["vwap"], q["pct"], f"{tier_lbl}|{pos_s}")
 
-        # 池哥哥核心池盘中独立因子监控（仅作共振提醒，不占用本系统自动开仓额度）
+        # 池哥哥核心池盘中确定性买点与异动监控（确认启动/承接即提示买入，允许卖弱换强）
         if 940 <= hm <= 1445 and chi_stocks:
             wl_codes = {w["tx_code"] for w in watchlist}
             hold_codes = {h["tx_code"] for h in HOLDINGS}
+            swap_hint = _pick_swap_candidates(quotes, trend_baselines)
+            rem_cash_chi = max(0.0, cash_pct - float(daily_state.get("allocated_cash_pct", 0.0)))
             for cs in chi_stocks:
                 code, name = cs["tx_code"], cs["name"]
                 if code in wl_codes or code in hold_codes:
@@ -1331,27 +1371,46 @@ def run_monitor_loop() -> None:
                     continue
                 d5 = delta5_map.get(code, 0.0)
                 detail = format_chi_detail(code, chi_map)
-                if (q["pct"] >= 4.0) and (q["vwap_dev"] >= 0.5) and (d5 >= 1.5):
-                    ck = f"chi_pulse_{code}"
-                    chase_warn = "｜[高位防追]" if q["pct"] >= 7.0 else "｜[独立因子观察]"
-                    if price_moved_enough(daily_state, ck, q["price"], 2.0) and push_with_cooldown(
-                        daily_state, ck,
-                        f"【池哥哥核心池·脉冲】{name} {q['pct']:+.2f}%",
-                        f"{detail}{chase_warn}\n现价 **{q['price']:.2f}**｜均价 {q['vwap']:.2f}（偏离 {q['vwap_dev']:+.2f}%）｜5m脉冲 **{d5:+.2f}%**。\n独立因子提醒：不覆盖本系统 MA55 与防追高纪律。",
-                        cooldown=3600,
-                    ):
-                        mark_alert_price(daily_state, ck, q["price"])
-                        log_signal("CHI_PULSE", code, name, q["price"], q["vwap"], q["pct"], f"d5={d5:+.2f}%")
-                elif (cs.get("style") == "bottom_build") and (-3.5 <= q["pct"] <= 1.5) and (-0.6 <= q["vwap_dev"] <= 0.5) and (q["price"] > q["low"] * 1.005):
-                    ck = f"chi_dip_{code}"
+                lot_hint = _format_new_buy_lot_hint(code, q["price"], 10.0, quotes)
+                swap_line = (
+                    f"当前剩余现金约 {rem_cash_chi:.0f}%，**允许直接卖出/减仓弱势旧仓置换买入**（{swap_hint}）。"
+                    if rem_cash_chi < 10.0
+                    else f"建议首仓 10%（可用现金约 {rem_cash_chi:.0f}%，必要时也可卖弱换强｜{swap_hint}）。"
+                )
+                prev_c = float(q.get("prev_close") or 0.0)
+                intraday_high_pct = ((q["high"] / prev_c - 1.0) * 100.0) if prev_c > 0 else 0.0
+                if (1.8 <= q["pct"] <= 5.8) and (0.4 <= q["vwap_dev"] <= 2.2) and (d5 >= 1.2) and (q["price"] >= q["high"] * 0.992):
+                    ck = f"chi_buy_bk_{code}"
                     if price_moved_enough(daily_state, ck, q["price"], 1.8) and push_with_cooldown(
                         daily_state, ck,
-                        f"【池哥哥核心池·低位回踩】{name} {q['pct']:+.2f}%",
-                        f"{detail}\n现价 **{q['price']:.2f}**，回踩均价 {q['vwap']:.2f} 附近承接（日内低点 {q['low']:.2f}）。\n独立因子提醒：须核对 MA55 支撑与仓位预算后再决策。",
+                        f"【池哥哥同观点·确定性买入】{name} {q['pct']:+.2f}%",
+                        f"{detail}\n**触发信号**：5分钟资金主动点火 **{d5:+.2f}%**，现价 **{q['price']:.2f}** 贴近高点且稳站均价 {q['vwap']:.2f} 上方（偏离 {q['vwap_dev']:+.2f}%），防守看均价{lot_hint}。\n"
+                        f"**仓位与换仓**：{swap_line}",
+                        cooldown=2400,
+                    ):
+                        mark_alert_price(daily_state, ck, q["price"])
+                        log_signal("CHI_CERTAIN_BUY", code, name, q["price"], q["vwap"], q["pct"], f"d5={d5:+.2f}%")
+                elif (hm >= 945) and (-2.0 <= q["pct"] <= 2.5) and (-0.4 <= q["vwap_dev"] <= 0.6) and (q["price"] > q["low"] * 1.008) and (cs.get("style") == "bottom_build" or intraday_high_pct >= 2.0):
+                    ck = f"chi_buy_dip_{code}"
+                    if price_moved_enough(daily_state, ck, q["price"], 1.8) and push_with_cooldown(
+                        daily_state, ck,
+                        f"【池哥哥同观点·承接买入】{name} {q['pct']:+.2f}%",
+                        f"{detail}\n**触发信号**：回踩分时均价 {q['vwap']:.2f} 附近获强承接，现价 **{q['price']:.2f}**（日内低点 {q['low']:.2f} 防守）{lot_hint}。\n"
+                        f"**仓位与换仓**：{swap_line}",
+                        cooldown=2400,
+                    ):
+                        mark_alert_price(daily_state, ck, q["price"])
+                        log_signal("CHI_CERTAIN_DIP", code, name, q["price"], q["vwap"], q["pct"], cs.get("style", "watch"))
+                elif (q["pct"] >= 6.5) and (q["vwap_dev"] >= 0.8) and (d5 >= 1.5):
+                    ck = f"chi_pulse_{code}"
+                    if price_moved_enough(daily_state, ck, q["price"], 2.5) and push_with_cooldown(
+                        daily_state, ck,
+                        f"【池哥哥核心池·高位异动】{name} {q['pct']:+.2f}%",
+                        f"{detail}｜[高位防追·只看不追]\n现价 **{q['price']:.2f}**｜均价 {q['vwap']:.2f}（偏离 {q['vwap_dev']:+.2f}%）｜5m脉冲 **{d5:+.2f}%**。已偏离低吸区，防替先手接盘。",
                         cooldown=3600,
                     ):
                         mark_alert_price(daily_state, ck, q["price"])
-                        log_signal("CHI_DIP", code, name, q["price"], q["vwap"], q["pct"], "bottom_build")
+                        log_signal("CHI_PULSE", code, name, q["price"], q["vwap"], q["pct"], f"high_d5={d5:+.2f}%")
 
         time.sleep(POLL_SECONDS)
 

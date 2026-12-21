@@ -140,11 +140,16 @@ class V36UnitTest(unittest.TestCase):
         self.assertEqual(chi_pool.format_chi_badge("sz300461"), "【池哥哥同观点】")
         self.assertEqual(chi_pool.format_chi_badge("sz300502"), "")
         block = chi_pool.format_chi_auction_block(
-            {"sz300461": {"open": 30.0, "gap_pct": 5.2}, "sh605118": {"open": 20.0, "gap_pct": 1.1}}
+            {"sz300461": {"open": 30.0, "gap_pct": 6.5}, "sh605118": {"open": 20.0, "gap_pct": 1.1}, "sz002530": {"open": 10.0, "gap_pct": 2.2}},
+            cash_pct=4.0,
+            swap_hint="优先可卖弱势旧仓：新易盛(-1.20%)",
         )
         self.assertIn("田中精机", block)
-        self.assertIn("[高开防追]", block)
-        self.assertIn("[关注承接]", block)
+        self.assertIn("[高开防追·仅观察]", block)
+        self.assertIn("[★底部承接·可买/可换仓]", block)
+        self.assertIn("[★高确定性·可买/可换仓]", block)
+        self.assertIn("确定性买入/换仓提醒", block)
+        self.assertIn("允许直接卖出/减仓弱势旧仓置换买入", block)
         targets = sdm.collect_target_codes(include_market_hot=False)
         secids = {sid for sid, _ in targets}
         self.assertIn("0.300461", secids)
