@@ -458,7 +458,8 @@ def collect_target_codes(
 def run_daily_minute_review(
     *,
     full_market: bool = False,
-    keep_raw: bool = False,
+    keep_raw: bool = True,
+    force_refresh: bool = False,
     sleep_sec: float = 0.35,
     push_fn: Callable[[str, str], bool] | None = None,
 ) -> Path:
@@ -499,7 +500,15 @@ def run_daily_minute_review(
     failed = 0
     for idx, (sid, label) in enumerate(targets, 1):
         try:
-            name, klines = fetch_1m_bars(sid, base_sleep=sleep_sec)
+            if cached_df is not None:
+                sub = cached_df[cached_df["secid"] == sid]
+                name = str(sub["name"].iloc[0]) if ("name" in sub.columns and not sub.empty) else label
+                klines = [
+                    f"{r.ts},{r.open},{r.close},{r.high},{r.low},{r.vol},{r.amt},0.0"
+                    for r in sub.itertuples(index=False)
+                ]
+            else:
+                name, klines = fetch_1m_bars(sid, base_sleep=sleep_sec)
             res = parse_and_analyze_1m(klines, target_date=today)
             if res:
                 df_1m = res.pop("df_1m")
@@ -527,13 +536,14 @@ def run_daily_minute_review(
                     res["v36_sim"] = sim
                     holding_sims.append((res["name"], sim))
                 summaries.append(res)
-                if keep_raw:
+                if keep_raw and cached_df is None:
+                    df_1m.insert(0, "name", res["name"])
                     df_1m.insert(0, "secid", sid)
                     frames.append(df_1m)
         except Exception as exc:
             failed += 1
             print(f"  [跳过] {label}({sid}): {exc}", flush=True)
-        if idx < len(targets):
+        if cached_df is None and idx < len(targets):
             time.sleep(sleep_sec)
 
     # 生成精简复盘报告（永久留存纯文本摘要，体积仅几 KB）
@@ -595,7 +605,7 @@ def main() -> None:
     ap.add_argument("--keep", action="store_true", help="保留压缩后的 Parquet 文件（默认分析完自动清理）")
     ap.add_argument("--sleep", type=float, default=0.35, help="单只请求礼貌间隔秒数（默认 0.35）")
     args = ap.parse_args()
-    run_daily_minute_review(full_market=args.full, keep_raw=args.keep, sleep_sec=args.sleep)
+    run_daily_minute_review(full_market=args.full, keep_raw=(not args.cleanup), force_refresh=args.refresh, sleep_sec=args.sleep)
 
 
 if __name__ == "__main__":
