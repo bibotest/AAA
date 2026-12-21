@@ -32,6 +32,12 @@ import config as cfg
 import tickflow
 from config import DB_PATH, LAST_DATE_PATH, SERVERCHAN_KEY, WATCHLIST_PATH
 from sentiment_pool import fetch_market_sentiment
+try:
+    from chi_pool import format_chi_badge, get_chi_map, get_chi_stocks
+except Exception:
+    get_chi_stocks = lambda: []
+    get_chi_map = lambda: {}
+    format_chi_badge = lambda code, chi_map=None: ''
 from trend_model_lab import run_forward_log
 
 BJ_TZ = timezone(timedelta(hours=8))
@@ -327,6 +333,8 @@ def main() -> None:
     opt_short2, opt_dragon2b, opt_short1_20cm, opt_short4_raw = [], [], [], []
     swing_candidates, uzi_picks = [], []
     apron_picks, uzi_low_picks, dragon_pullback_picks, b_rebound_picks = [], [], [], []
+    chi_map = get_chi_map()
+    chi_recs: dict[str, dict] = {}
     all_recs: dict[str, dict] = {}
     hit_tags: dict[str, list[str]] = {}
     scanned_ok = 0
@@ -395,6 +403,8 @@ def main() -> None:
             "zt_info": zt_info,
             "score": close_pos * 3.0 + min(vr, 4.0) * 0.6 + min(amt_yi / 10.0, 2.5),
         }
+        if rec["tx"] in chi_map:
+            chi_recs[rec["tx"]] = rec
         tags = []
 
         if is_20cm and (prev_close > ma60) and ma60_up and (pct <= dt_th) and (amt >= 2e8):
@@ -495,7 +505,7 @@ def main() -> None:
             new_wl.append({
                 "tx_code": r["tx"],
                 "name": r["name"],
-                "tag": "+".join(hit_tags.get(r["tx"], [tier_label])),
+                "tag": "+".join(hit_tags.get(r["tx"], [tier_label])) + format_chi_badge(r["tx"], chi_map),
                 "tier": tier,
                 "tier_label": tier_label,
                 "ma55_dist": round(r.get("ma55_dist", 0.0), 2),
@@ -562,8 +572,9 @@ def main() -> None:
             return "- 暂无符合条件标的"
         out = []
         for x in lst[:top_n]:
+            chi_b = format_chi_badge(x.get("tx", ""), chi_map)
             base = (
-                f"- **{x['name']}**（`{x['sym']}`）：{x['pct']:+.2f}%｜量比 {x['vr']:.1f}｜"
+                f"- **{x['name']}**{chi_b}（`{x['sym']}`）：{x['pct']:+.2f}%｜量比 {x['vr']:.1f}｜"
                 f"距MA55 {x.get('ma55_dist', 0.0):+.1f}%｜成交 {x['amt_yi']:.1f}亿"
             )
             z = x.get("zt_info")
@@ -647,6 +658,16 @@ def main() -> None:
             fmt(dragon_pullback_picks, 3),
             f"#### 4. 核心活跃股急跌 B 反（共 {len(b_rebound_picks)} 只）",
             fmt(b_rebound_picks, 3),
+            "### 五、池哥哥核心池收盘扫描（独立因子对照｜不覆盖MA55纪律）",
+            "\n".join(
+                f"- **{cs['name']}**（{cs.get('role', '')}）："
+                + (
+                    f"{chi_recs[cs['tx_code']]['pct']:+.2f}%｜距MA55 {chi_recs[cs['tx_code']].get('ma55_dist', 0.0):+.1f}%｜量比 {chi_recs[cs['tx_code']]['vr']:.1f}｜成交 {chi_recs[cs['tx_code']]['amt_yi']:.1f}亿"
+                    if cs['tx_code'] in chi_recs else "当日库内暂无行情"
+                )
+                + (f"｜{cs['chi_action']}" if cs.get('chi_action') else "")
+                for cs in get_chi_stocks()
+            ) or "- 暂无池哥哥标的",
         ]
     )
 

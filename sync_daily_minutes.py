@@ -23,6 +23,12 @@ from typing import Any, Callable
 
 import certifi
 import pandas as pd
+try:
+    from chi_pool import format_chi_badge, get_chi_map, get_chi_stocks
+except Exception:
+    get_chi_stocks = lambda: []
+    get_chi_map = lambda: {}
+    format_chi_badge = lambda code, chi_map=None: ''
 
 try:
     import config as cfg
@@ -480,7 +486,7 @@ def collect_target_codes(
             return True
         return False
 
-    c_hold = c_wl = c_zt = c_sec = 0
+    c_hold = c_wl = c_chi = c_zt = c_sec = 0
     if cfg is not None:
         for h in getattr(cfg, "HOLDINGS", []) or []:
             if add(h.get("tx_code", ""), h.get("name", h.get("tx_code", ""))):
@@ -499,6 +505,10 @@ def collect_target_codes(
             except Exception:
                 pass
 
+    for cs in get_chi_stocks():
+        if add(cs['tx_code'], cs['name']):
+            c_chi += 1
+
     if not full_market and include_market_hot:
         _zt_fn = zt_fetcher or fetch_today_zt_codes
         _sec_fn = sector_fetcher or fetch_hot_sector_leader_codes
@@ -509,7 +519,7 @@ def collect_target_codes(
             if add(code, name):
                 c_sec += 1
         print(
-            f"[分钟复盘] 精锐核心池：持仓 {c_hold} + 观察池 {c_wl} + 涨停精锐 {c_zt} + 主线前排 {c_sec} = 共 {len(targets)} 只",
+            f"[分钟复盘] 精锐核心池：持仓 {c_hold} + 观察池 {c_wl} + 池哥哥池 {c_chi} + 涨停精锐 {c_zt} + 主线前排 {c_sec} = 共 {len(targets)} 只",
             flush=True,
         )
 
@@ -730,6 +740,27 @@ def run_daily_minute_review(
         for h_name, sim in holding_sims:
             sig_txt = "；".join(sim["signals"]) if sim["signals"] else "全天静默"
             lines.append(f"| {h_name} | {sim['bh_ret']:+.2f}% | {sim['t_alpha_acct']:+.3f}% | {sig_txt} |")
+    chi_map = get_chi_map()
+    if chi_map:
+        chi_rows = []
+        for s in summaries:
+            mkt, raw = s["secid"].split(".", 1)
+            tx = ("sh" if mkt == "1" else "sz") + raw
+            if tx in chi_map:
+                chi_rows.append((s, chi_map[tx]))
+        if chi_rows:
+            lines.extend([
+                "",
+                "## 池哥哥核心池当日分时复盘（独立因子对照｜【池哥哥同观点】）",
+                "",
+                "| 标的 | 细分环节 | 开 / 高(@时点) / 低(@时点) / 收 | 日内涨跌 | 均价上方占比 | 5m脉冲 | 成交额(亿) | 池哥哥备注 |",
+                "| :--- | :--- | :--- | ---: | ---: | ---: | ---: | :--- |",
+            ])
+            for s, info in chi_rows:
+                lines.append(
+                    f"| {s['name']} | {info.get('role', '')} | {s['open']:.3f} / {s['high']:.3f}({s['high_time']}) / {s['low']:.3f}({s['low_time']}) / {s['close']:.3f} "
+                    f"| {s['intraday_ret']:+.2f}% | {s['above_vwap_pct']:.0f}% | {s['max_5m_jump']:+.2f}% | {s['amt_yi']:.2f} | {info.get('chi_action', '')} |"
+                )
     report_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     if push_fn and summaries:

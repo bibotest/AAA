@@ -37,6 +37,14 @@ import certifi
 import config as cfg
 from config import DB_PATH, HOLDINGS, JOURNAL_PATH, SECTORS, SERVERCHAN_KEY, WATCHLIST_PATH
 from lot_sizing import calc_buy_plan, calc_sell_plan, estimate_account_yuan
+try:
+    from chi_pool import format_chi_auction_block, format_chi_badge, format_chi_detail, get_chi_map, get_chi_stocks
+except Exception:
+    get_chi_stocks = lambda: []
+    get_chi_map = lambda: {}
+    format_chi_badge = lambda code, chi_map=None: ''
+    format_chi_detail = lambda code, chi_map=None: ''
+    format_chi_auction_block = lambda quotes, snap=None, fn=None: ''
 from nga_wolf_monitor import poll_wolf_updates
 from sector_radar import (
     detect_sector_anomalies,
@@ -753,13 +761,18 @@ def run_monitor_loop() -> None:
                 daily_state["stale_wl_warned"] = True
                 save_daily_state(daily_state)
 
+        chi_stocks = get_chi_stocks()
+        chi_map = {s["tx_code"]: s for s in chi_stocks}
         name_map = {h["tx_code"]: h["name"] for h in HOLDINGS}
         for w in watchlist:
             name_map[w["tx_code"]] = w["name"]
+        for cs in chi_stocks:
+            name_map.setdefault(cs["tx_code"], cs["name"])
         all_codes = (
             ["sh000001"]
             + [h["tx_code"] for h in HOLDINGS]
             + [w["tx_code"] for w in watchlist]
+            + [cs["tx_code"] for cs in chi_stocks]
             + list(trend_baselines.keys())
             + [x[0] for x in NATIONAL_TEAM_ETFS]
             + [s[0] for s in SECTORS]
@@ -906,8 +919,9 @@ def run_monitor_loop() -> None:
                         lines.append(f"- **{w['name']}**（{tier_lbl}）：未开盘｜判定：**WATCH_ONLY**")
                         continue
                     gap, traj = q["gap_pct"], describe_auction(auction_snap.get(code, {}), q["gap_pct"])
+                    chi_tag = format_chi_badge(code, chi_map)
                     lines.append(
-                        f"- **{w['name']}**（{tier_lbl}｜{pos_s}）：开盘 {q['open']:.2f}（{gap:+.2f}%）｜{traj}\n  判定：**{daily_state['watch_state'][code]}**"
+                        f"- **{w['name']}**{chi_tag}（{tier_lbl}｜{pos_s}）：开盘 {q['open']:.2f}（{gap:+.2f}%）｜{traj}\n  判定：**{daily_state['watch_state'][code]}**"
                     )
 
             sec_rank = sorted(
@@ -916,6 +930,9 @@ def run_monitor_loop() -> None:
             )
             if sec_rank:
                 lines.append("\n### 三、竞价领跑板块\n- " + "、".join(f"{n}({g:+.2f}%)" for g, n in sec_rank[:3]))
+            chi_auc = format_chi_auction_block(quotes, auction_snap, describe_auction)
+            if chi_auc:
+                lines.append(chi_auc)
             if push_wechat(f"09:25竞价落定｜09:30开盘策略 V3.5.2 ({today_str})", "\n".join(lines)):
                 daily_state["opening_sent"] = True
                 save_daily_state(daily_state)
@@ -1277,8 +1294,9 @@ def run_monitor_loop() -> None:
                 if (-1.5 <= q["pct"] <= 3.8) and (-0.5 <= q["vwap_dev"] <= 0.6) and (q["price"] > q["low"] * 1.005) and (hm >= 940):
                     if price_moved_enough(daily_state, pb_key, q["price"], 1.5) and push_with_cooldown(
                         daily_state, pb_key,
-                        f"【{prefix}·低吸买入】{name} {q['pct']:+.2f}%",
+                        f"【{prefix}·低吸买入】{name}{format_chi_badge(code, chi_map)} {q['pct']:+.2f}%",
                         f"{tier_lbl}（{tag}）｜现价 **{q['price']:.2f}**，回踩均价 {q['vwap']:.2f} 企稳，低点 {q['low']:.2f} 防守。\n"
+                        f"{(format_chi_detail(code, chi_map) + chr(10)) if code in chi_map else ''}"
                         f"**仓位建议**：{budget_note}。{sent_note}",
                         cooldown=1800,
                     ):
@@ -1289,8 +1307,9 @@ def run_monitor_loop() -> None:
                 elif (hm >= 940) and (2.0 <= q["pct"] <= 4.5) and (0.8 <= q["vwap_dev"] <= 2.2) and (d5 >= 1.2):
                     if price_moved_enough(daily_state, bk_key, q["price"], 1.5) and push_with_cooldown(
                         daily_state, bk_key,
-                        f"【{prefix}·点火买入】{name} {q['pct']:+.2f}%",
+                        f"【{prefix}·点火买入】{name}{format_chi_badge(code, chi_map)} {q['pct']:+.2f}%",
                         f"{tier_lbl}（{tag}）｜5分钟急拉 **{d5:+.2f}%**，站稳均价 {q['vwap']:.2f}，防守看均价。\n"
+                        f"{(format_chi_detail(code, chi_map) + chr(10)) if code in chi_map else ''}"
                         f"**仓位建议**：{budget_note}。{sent_note}",
                         cooldown=1800,
                     ):
@@ -1298,6 +1317,41 @@ def run_monitor_loop() -> None:
                         daily_state["allocated_cash_pct"] = float(daily_state.get("allocated_cash_pct", 0.0)) + (5.0 if is_dragon else 10.0)
                         save_daily_state(daily_state)
                         log_signal("OPEN_BREAKOUT", code, name, q["price"], q["vwap"], q["pct"], f"{tier_lbl}|{pos_s}")
+
+        # 池哥哥核心池盘中独立因子监控（仅作共振提醒，不占用本系统自动开仓额度）
+        if 940 <= hm <= 1445 and chi_stocks:
+            wl_codes = {w["tx_code"] for w in watchlist}
+            hold_codes = {h["tx_code"] for h in HOLDINGS}
+            for cs in chi_stocks:
+                code, name = cs["tx_code"], cs["name"]
+                if code in wl_codes or code in hold_codes:
+                    continue
+                q = quotes.get(code)
+                if not q or not q.get("vwap_valid"):
+                    continue
+                d5 = delta5_map.get(code, 0.0)
+                detail = format_chi_detail(code, chi_map)
+                if (q["pct"] >= 4.0) and (q["vwap_dev"] >= 0.5) and (d5 >= 1.5):
+                    ck = f"chi_pulse_{code}"
+                    chase_warn = "｜[高位防追]" if q["pct"] >= 7.0 else "｜[独立因子观察]"
+                    if price_moved_enough(daily_state, ck, q["price"], 2.0) and push_with_cooldown(
+                        daily_state, ck,
+                        f"【池哥哥核心池·脉冲】{name} {q['pct']:+.2f}%",
+                        f"{detail}{chase_warn}\n现价 **{q['price']:.2f}**｜均价 {q['vwap']:.2f}（偏离 {q['vwap_dev']:+.2f}%）｜5m脉冲 **{d5:+.2f}%**。\n独立因子提醒：不覆盖本系统 MA55 与防追高纪律。",
+                        cooldown=3600,
+                    ):
+                        mark_alert_price(daily_state, ck, q["price"])
+                        log_signal("CHI_PULSE", code, name, q["price"], q["vwap"], q["pct"], f"d5={d5:+.2f}%")
+                elif (cs.get("style") == "bottom_build") and (-3.5 <= q["pct"] <= 1.5) and (-0.6 <= q["vwap_dev"] <= 0.5) and (q["price"] > q["low"] * 1.005):
+                    ck = f"chi_dip_{code}"
+                    if price_moved_enough(daily_state, ck, q["price"], 1.8) and push_with_cooldown(
+                        daily_state, ck,
+                        f"【池哥哥核心池·低位回踩】{name} {q['pct']:+.2f}%",
+                        f"{detail}\n现价 **{q['price']:.2f}**，回踩均价 {q['vwap']:.2f} 附近承接（日内低点 {q['low']:.2f}）。\n独立因子提醒：须核对 MA55 支撑与仓位预算后再决策。",
+                        cooldown=3600,
+                    ):
+                        mark_alert_price(daily_state, ck, q["price"])
+                        log_signal("CHI_DIP", code, name, q["price"], q["vwap"], q["pct"], "bottom_build")
 
         time.sleep(POLL_SECONDS)
 

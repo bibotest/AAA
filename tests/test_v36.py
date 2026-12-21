@@ -132,5 +132,24 @@ class V36UnitTest(unittest.TestCase):
         df_all = tml.load_daily(conn, "300502.SZ", False)
         self.assertEqual(list(df_all["trade_date"]), ["2026-12-18", "2026-12-21"])
 
+    def test_chi_pool_integration(self) -> None:
+        import chi_pool
+        import sync_daily_minutes as sdm
+        stocks = chi_pool.get_chi_stocks()
+        self.assertEqual(len(stocks), 12)
+        self.assertEqual(chi_pool.format_chi_badge("sz300461"), "【池哥哥同观点】")
+        self.assertEqual(chi_pool.format_chi_badge("sz300502"), "")
+        block = chi_pool.format_chi_auction_block(
+            {"sz300461": {"open": 30.0, "gap_pct": 5.2}, "sh605118": {"open": 20.0, "gap_pct": 1.1}}
+        )
+        self.assertIn("田中精机", block)
+        self.assertIn("[高开防追]", block)
+        self.assertIn("[关注承接]", block)
+        targets = sdm.collect_target_codes(include_market_hot=False)
+        secids = {sid for sid, _ in targets}
+        self.assertIn("0.300461", secids)
+        self.assertIn("1.605118", secids)
+
+
 if __name__ == "__main__":
     unittest.main()
