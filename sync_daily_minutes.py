@@ -190,7 +190,11 @@ def parse_and_analyze_1m(klines: list[str], target_date: str | None = None) -> d
     df["dt"] = pd.to_datetime(df["ts"])
     df["cum_vol"] = df["vol"].cumsum()
     df["cum_amt"] = df["amt"].cumsum()
-    df["vwap"] = (df["cum_amt"] / (df["cum_vol"] * 100.0)).where(df["cum_vol"] > 0, df["close"])
+    vwap_hand = (df["cum_amt"] / (df["cum_vol"] * 100.0)).where(df["cum_vol"] > 0, df["close"])
+    vwap_share = (df["cum_amt"] / df["cum_vol"]).where(df["cum_vol"] > 0, df["close"])
+    last_c = float(df["close"].iloc[-1])
+    use_share = (float(vwap_hand.iloc[-1]) < last_c * 0.05) and (last_c * 0.5 <= float(vwap_share.iloc[-1]) <= last_c * 1.5)
+    df["vwap"] = vwap_share if use_share else vwap_hand
     df["vwap_dev"] = (df["close"] / df["vwap"] - 1.0) * 100.0
 
     # 合成 5m / 15m / 60m 周期（纯内存重采样，零额外网络请求）
@@ -470,15 +474,20 @@ def run_daily_minute_review(
     pos_weights_map = (getattr(cfg, "POSITION_WEIGHTS", None) or {}) if cfg else {}
     baselines_by_sid: dict[str, dict[str, Any]] = {}
     try:
-        from trend_model_lab import get_core_trend_snapshot
-        db_p = getattr(cfg, "DB_PATH", "") if cfg else ""
-        if db_p and os.path.exists(db_p):
-            for h in (getattr(cfg, "HOLDINGS", []) or []):
-                snap = get_core_trend_snapshot(db_p, h["tx_code"])
-                if isinstance(snap, dict):
-                    baselines_by_sid[to_em_secid(h["tx_code"])] = snap
-    except Exception:
-        pass
+        from intraday_minute_monitor import load_intraday_trend_baselines
+        tb = load_intraday_trend_baselines() or {}
+        for tx_code, b in tb.items():
+            box = b.get("structure") or {}
+            baselines_by_sid[to_em_secid(tx_code)] = {
+                "prev_close": float(b.get("close") or b.get("prev_close") or 0.0),
+                "ma55_60m": float(b.get("ma55_60m") or 0.0),
+                "ma55_d": float(b.get("ma55_d") or 0.0),
+                "hi10": float(b.get("hi10") or box.get("upper") or 0.0),
+                "allow_pos_t": bool(b.get("allow_pos_t", False)),
+                "rebound": bool(box.get("rebound", False)),
+            }
+    except Exception as _be:
+        print(f"[????] ??????: {_be}", flush=True)
     holding_sims: list[tuple[str, dict[str, Any]]] = []
     summaries: list[dict[str, Any]] = []
     frames: list[pd.DataFrame] = []
