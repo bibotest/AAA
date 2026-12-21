@@ -53,14 +53,21 @@ def to_tx_code(sym: str) -> str:
     return exch.lower() + code
 
 
-def load_daily(conn: sqlite3.Connection, sym: str, is_etf: bool) -> pd.DataFrame:
+def load_daily(conn: sqlite3.Connection, sym: str, is_etf: bool, before_date: str | None = None) -> pd.DataFrame:
     table = "etf_daily_bars" if is_etf else "daily_bars"
     try:
-        df = pd.read_sql_query(
-            f"SELECT trade_date, open, high, low, close, volume FROM {table} WHERE symbol=? ORDER BY trade_date",
-            conn,
-            params=(sym,),
-        )
+        if before_date:
+            df = pd.read_sql_query(
+                f"SELECT trade_date, open, high, low, close, volume FROM {table} WHERE symbol=? AND trade_date < ? ORDER BY trade_date",
+                conn,
+                params=(sym, before_date),
+            )
+        else:
+            df = pd.read_sql_query(
+                f"SELECT trade_date, open, high, low, close, volume FROM {table} WHERE symbol=? ORDER BY trade_date",
+                conn,
+                params=(sym,),
+            )
     except Exception:
         return pd.DataFrame()
     if df.empty:
@@ -73,13 +80,20 @@ def load_daily(conn: sqlite3.Connection, sym: str, is_etf: bool) -> pd.DataFrame
     return df
 
 
-def load_minutes(conn: sqlite3.Connection, sym: str, period: str) -> pd.DataFrame:
+def load_minutes(conn: sqlite3.Connection, sym: str, period: str, before_date: str | None = None) -> pd.DataFrame:
     try:
-        df = pd.read_sql_query(
-            "SELECT bar_time, trade_date, open, high, low, close, volume FROM minute_bars WHERE symbol=? AND period=? ORDER BY bar_time",
-            conn,
-            params=(sym, period),
-        )
+        if before_date:
+            df = pd.read_sql_query(
+                "SELECT bar_time, trade_date, open, high, low, close, volume FROM minute_bars WHERE symbol=? AND period=? AND trade_date < ? ORDER BY bar_time",
+                conn,
+                params=(sym, period, before_date),
+            )
+        else:
+            df = pd.read_sql_query(
+                "SELECT bar_time, trade_date, open, high, low, close, volume FROM minute_bars WHERE symbol=? AND period=? ORDER BY bar_time",
+                conn,
+                params=(sym, period),
+            )
     except Exception:
         return pd.DataFrame()
     if df.empty:
@@ -228,13 +242,13 @@ def classify_four_states(d_ok: bool, m60_ok: bool, m15_ok: bool) -> str:
     return "趋势结束(空仓)"
 
 
-def get_core_trend_snapshot(conn: sqlite3.Connection, include_tails: bool = False) -> list[dict]:
-    """供盘后选股与盘中监控统一调用的核心标的 MA55 多周期快照。"""
+def get_core_trend_snapshot(conn: sqlite3.Connection, include_tails: bool = False, before_date: str | None = None) -> list[dict]:
+    """供盘后选股与盘中监控统一调用的核心标的 MA55 多周期快照（before_date 严格排除当日及之后数据，杜绝未来函数）。"""
     out: list[dict] = []
     for sym, name, is_etf in TARGETS:
-        df_d = load_daily(conn, sym, is_etf)
-        df_60 = load_minutes(conn, sym, "60m")
-        df_15 = load_minutes(conn, sym, "15m")
+        df_d = load_daily(conn, sym, is_etf, before_date=before_date)
+        df_60 = load_minutes(conn, sym, "60m", before_date=before_date)
+        df_15 = load_minutes(conn, sym, "15m", before_date=before_date)
         if df_d.empty:
             continue
         ld = df_d.iloc[-1]

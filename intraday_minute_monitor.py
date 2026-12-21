@@ -260,12 +260,12 @@ def is_watchlist_fresh(gen_dt: str, today_str: str) -> tuple[bool, str]:
     return True, f"有效({gen_dt})"
 
 
-def load_intraday_trend_baselines() -> dict[str, dict]:
+def load_intraday_trend_baselines(before_date: str | None = None) -> dict[str, dict]:
     if not os.path.exists(DB_PATH):
         return {}
     try:
         with closing(sqlite3.connect(Path(DB_PATH).resolve().as_uri() + '?mode=ro', uri=True)) as conn:
-            snaps = get_core_trend_snapshot(conn, include_tails=True)
+            snaps = get_core_trend_snapshot(conn, include_tails=True, before_date=before_date)
     except Exception as exc:
         print(f"[MA55基线加载跳过] {exc}", flush=True)
         return {}

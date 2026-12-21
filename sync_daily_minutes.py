@@ -534,10 +534,11 @@ def run_daily_minute_review(
     keep_raw: bool = True,
     force_refresh: bool = False,
     sleep_sec: float = 0.35,
+    target_date: str | None = None,
     push_fn: Callable[[str, str], bool] | None = None,
 ) -> Path:
     """执行盘后分钟 K 拉取/复盘分析，默认本地留存 csv.gz 缓存并在当日重复执行时零网络复用。"""
-    today = datetime.now(BJ_TZ).strftime("%Y-%m-%d")
+    today = target_date or datetime.now(BJ_TZ).strftime("%Y-%m-%d")
     cache_dir = BASE_DIR / "minute_cache"
     cache_dir.mkdir(parents=True, exist_ok=True)
     mode_key = "full" if full_market else "core"
@@ -596,7 +597,7 @@ def run_daily_minute_review(
     try:
         from intraday_minute_monitor import load_intraday_trend_baselines, fetch_a_quotes
 
-        raw_bl = load_intraday_trend_baselines() or {}
+        raw_bl = load_intraday_trend_baselines(before_date=today) or {}
         quotes = fetch_a_quotes([h["tx_code"] for h in holdings_list]) if holdings_list else {}
         for h in holdings_list:
             tx = h["tx_code"]

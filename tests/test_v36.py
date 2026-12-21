@@ -115,5 +115,22 @@ class V36UnitTest(unittest.TestCase):
         self.assertAlmostEqual(res["vwap"], 100.6, places=2)
 
 
+    def test_before_date_point_in_time(self):
+        import sqlite3
+        import trend_model_lab as tml
+        conn = sqlite3.connect(":memory:")
+        conn.execute("CREATE TABLE daily_bars (symbol TEXT, trade_date TEXT, open REAL, high REAL, low REAL, close REAL, volume REAL)")
+        conn.executemany(
+            "INSERT INTO daily_bars VALUES (?, ?, ?, ?, ?, ?, ?)",
+            [
+                ("300502.SZ", "2026-12-18", 195.0, 199.0, 194.0, 197.49, 10000),
+                ("300502.SZ", "2026-12-21", 198.0, 200.0, 194.8, 195.50, 8000),
+            ],
+        )
+        df_before = tml.load_daily(conn, "300502.SZ", False, before_date="2026-12-21")
+        self.assertEqual(list(df_before["trade_date"]), ["2026-12-18"])
+        df_all = tml.load_daily(conn, "300502.SZ", False)
+        self.assertEqual(list(df_all["trade_date"]), ["2026-12-18", "2026-12-21"])
+
 if __name__ == "__main__":
     unittest.main()
