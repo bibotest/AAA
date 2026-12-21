@@ -238,39 +238,45 @@ def parse_and_analyze_1m(klines: list[str], target_date: str | None = None) -> d
 def _plan_t_shares(
     tx_code: str,
     total_shares: int,
-    target_acct_pct: float,
+    target_ratio: float,
     holding_weight_pct: float,
     side: str = "sell",
+    allow_full_light_t: bool = True,
 ) -> tuple[int, str]:
-    """按 A 股真实交易手数规则折算做 T 股数；返回 (可执行股数, 说明)。"""
-    if total_shares <= 0 or holding_weight_pct <= 0:
+    """按单票持仓比例与 A 股手数规则折算做 T 股数；轻仓(<=10%)反 T 遇门槛自动升格为全仓反 T。"""
+    if total_shares <= 0 or target_ratio <= 0:
         return 0, ""
     code6 = "".join(ch for ch in str(tx_code) if ch.isdigit())[-6:]
     is_star = code6.startswith("688")
-    raw_shares = total_shares * (target_acct_pct / holding_weight_pct)
+    unit = "份" if code6.startswith(("5", "1")) else "股"
+    raw_shares = total_shares * min(1.0, target_ratio)
 
     if is_star:
         if side == "buy":
             if raw_shares < 200:
-                return 0, f"目标{target_acct_pct:.0f}%/约{int(round(raw_shares))}股<科创板200股门槛，实盘跳过"
+                return 0, f"目标约{int(round(raw_shares))}股<科创板200股门槛，跳过"
             shares = int(round(raw_shares))
             return shares, f"{shares}股"
-        if total_shares < 200:
-            return 0, f"持仓{total_shares}股<科创板200股，仅支持清仓，不做小仓反T"
-        if raw_shares < 200:
-            return 0, f"目标{target_acct_pct:.0f}%/约{int(round(raw_shares))}股<科创板200股门槛，实盘跳过"
+        # side == "sell"
+        need_full = (total_shares < 200) or (raw_shares < 200)
         shares = min(total_shares, int(round(raw_shares)))
-        if 0 < total_shares - shares < 200:
-            return 0, f"卖{shares}股后余{total_shares - shares}股<200，需全清非反T，跳过"
+        if (not need_full) and (0 < total_shares - shares < 200):
+            need_full = True
+        if need_full:
+            if allow_full_light_t and holding_weight_pct <= 10.0:
+                return total_shares, f"全仓{total_shares}股(轻仓全T/防卖飞)"
+            return 0, f"目标约{int(round(raw_shares))}股受科创板200股门槛限制，跳过"
         return shares, f"{shares}股"
 
+    # 主板 / 创业板 / ETF：100 股（份）整数倍
     lots = int(round(raw_shares / 100.0))
     shares = lots * 100
     if side == "sell":
         shares = min(shares, (total_shares // 100) * 100)
     if shares < 100:
-        return 0, f"目标{target_acct_pct:.0f}%/约{int(round(raw_shares))}股<100股(1手)门槛，实盘跳过"
-    unit = "份" if code6.startswith(("5", "1")) else "股"
+        if side == "sell" and allow_full_light_t and holding_weight_pct <= 10.0:
+            return total_shares, f"全仓{total_shares}{unit}(轻仓全T/防卖飞)"
+        return 0, f"目标约{int(round(raw_shares))}{unit}<100{unit}门槛，跳过"
     return shares, f"{shares}{unit}"
 
 
@@ -291,7 +297,7 @@ def simulate_holding_v36(
     tx_code: str = "",
     total_shares: int = 0,
 ) -> dict[str, Any]:
-    """用当日 1 分钟 K 线按 V3.6 规则逐分钟模拟持仓做 T（支持按真实持股与手数门槛校验）。"""
+    """用当日 1 分钟 K 线按 V3.6 规则模拟持仓做 T（按单票比例 + 实盘手数 + 轻仓全T + 扣摩擦成本）。"""
     if df_1m.empty or prev_close <= 0:
         return {"bh_ret": 0.0, "t_alpha_acct": 0.0, "signals": []}
 
@@ -301,6 +307,8 @@ def simulate_holding_v36(
     pcts = [(c / prev_close - 1.0) * 100.0 for c in closes]
     close_end = closes[-1]
     bh_ret = (close_end / prev_close - 1.0) * 100.0
+    # 实盘往返摩擦成本：股票 0.10%（印花税0.05% + 双边佣金/过户约0.05%），ETF 0.02%（免印花税）
+    cost_pct = 0.02 if is_etf else 0.10
 
     signals: list[str] = []
     t_alpha_acct = 0.0
@@ -320,7 +328,8 @@ def simulate_holding_v36(
         if (not dip_sent) and rebound and (930 <= hm <= 1030) and (pct <= -1.0):
             dip_sent = True
             if total_shares > 0:
-                sh, note = _plan_t_shares(tx_code, total_shares, 5.0, weight_pct, side="buy")
+                # 弱势 B 反正 T 默认做该票持仓的 1/3（如新易盛 600 股 -> 200 股）
+                sh, note = _plan_t_shares(tx_code, total_shares, 1.0 / 3.0, weight_pct, side="buy")
                 if sh <= 0:
                     signals.append(f"{ts[11:16]} B反水下正T触发@{c:.3f}({note})")
                 else:
@@ -328,7 +337,8 @@ def simulate_holding_v36(
                     pos_t = {"entry": c, "peak": c, "seen_vwap": c >= vw, "done": False, "t": ts[11:16], "w": eff_w, "lbl": note}
                     signals.append(f"{ts[11:16]} B反水下正T买{note}@{c:.3f}({pct:+.2f}%)")
             else:
-                pos_t = {"entry": c, "peak": c, "seen_vwap": c >= vw, "done": False, "t": ts[11:16], "w": 5.0, "lbl": ""}
+                eff_w = max(5.0, round(weight_pct / 3.0, 1))
+                pos_t = {"entry": c, "peak": c, "seen_vwap": c >= vw, "done": False, "t": ts[11:16], "w": eff_w, "lbl": ""}
                 signals.append(f"{ts[11:16]} B反水下正T@{c:.3f}({pct:+.2f}%)")
 
         if pos_t and not pos_t["done"]:
@@ -350,9 +360,10 @@ def simulate_holding_v36(
                     exit_ok = True
             if exit_ok:
                 pos_t["done"] = True
-                t_alpha_acct += (pos_t["w"] / 100.0) * gain
+                net_gain = gain - cost_pct
+                t_alpha_acct += (pos_t["w"] / 100.0) * net_gain
                 sell_lbl = f"卖{pos_t['lbl']}" if pos_t["lbl"] else ""
-                signals.append(f"{ts[11:16]} 正T兑现{sell_lbl}@{c:.3f}(T盈{gain:+.2f}%)")
+                signals.append(f"{ts[11:16]} 正T兑现{sell_lbl}@{c:.3f}(净T盈{net_gain:+.2f}%)")
 
         eff_rev = min(rev_t_vwap, 1.6) if (not allow_pos_t and not is_etf) else rev_t_vwap
         hit_vwap = ((vdev >= eff_rev) and (pct >= (1.2 if is_etf else 2.0))) or (
@@ -368,19 +379,21 @@ def simulate_holding_v36(
             moved = (last_rev_p is None) or (abs(c / last_rev_p - 1.0) * 100.0 >= 1.2)
             if moved and (i - last_rev_idx >= 15):
                 last_rev_idx, last_rev_p = i, c
-                sell_w = max(3.0, round(weight_pct / (2.0 if not allow_pos_t else 3.0)))
+                rev_ratio = 0.5 if not allow_pos_t else (1.0 / 3.0)
                 saved = (c - close_end) / prev_close * 100.0
+                net_saved = saved - cost_pct
                 if total_shares > 0:
-                    sh, note = _plan_t_shares(tx_code, total_shares, sell_w, weight_pct, side="sell")
+                    sh, note = _plan_t_shares(tx_code, total_shares, rev_ratio, weight_pct, side="sell", allow_full_light_t=True)
                     if sh <= 0:
                         signals.append(f"{ts[11:16]} 反T触发@{c:.3f}({note})")
                     else:
                         eff_w = (sh / total_shares) * weight_pct
-                        t_alpha_acct += (eff_w / 100.0) * saved
-                        signals.append(f"{ts[11:16]} 反T卖{note}@{c:.3f}(较收盘{saved:+.2f}%)")
+                        t_alpha_acct += (eff_w / 100.0) * net_saved
+                        signals.append(f"{ts[11:16]} 反T卖{note}@{c:.3f}(扣费较收盘{net_saved:+.2f}%)")
                 else:
-                    t_alpha_acct += (sell_w / 100.0) * saved
-                    signals.append(f"{ts[11:16]} 反T卖{sell_w:.0f}%@{c:.3f}(较收盘{saved:+.2f}%)")
+                    sell_w = max(3.0, round(weight_pct * rev_ratio))
+                    t_alpha_acct += (sell_w / 100.0) * net_saved
+                    signals.append(f"{ts[11:16]} 反T卖{sell_w:.0f}%@{c:.3f}(扣费较收盘{net_saved:+.2f}%)")
 
     return {
         "bh_ret": round(bh_ret, 2),
