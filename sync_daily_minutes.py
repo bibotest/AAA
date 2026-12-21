@@ -604,23 +604,27 @@ def run_daily_minute_review(
             snap = snaps_by_tx.get(tx) or {}
             b = dict(snap)
             b.update(dict(raw_bl.get(tx) or {}))
-            # 统一修正 B反候选 与 allow_pos_t 字段识别
-            stage_vals = [str(b.get(k, "")) for k in ("stage", "label", "status", "trend", "phase")]
-            stage_rebound = any(("B反" in v and "走弱" not in v and "失守" not in v) for v in stage_vals)
-            b["rebound"] = bool(
-                b.get("rebound") or b.get("b_rebound") or b.get("is_rebound")
-                or snap.get("rebound") or stage_rebound
-            )
+            # 读取 structure 嵌套字典与真实后复权均线字段
+            struct = b.get("structure") if isinstance(b.get("structure"), dict) else {}
+            phase_txt = str(struct.get("phase") or b.get("phase") or b.get("stage") or "")
+            phase_rebound = ("B反" in phase_txt) and ("走弱" not in phase_txt) and ("失守" not in phase_txt)
+            b["rebound"] = bool(struct.get("rebound") or b.get("rebound") or snap.get("rebound") or phase_rebound)
             b["allow_pos_t"] = bool(b.get("allow_pos_t") or snap.get("allow_pos_t"))
             q = quotes.get(tx) or {}
             real_pc = float(q.get("prev_close") or 0.0)
-            hfq_c = float(b.get("prev_close") or b.get("last_close") or snap.get("prev_close") or 0.0)
+            hfq_c = float(b.get("close") or b.get("prev_close") or b.get("last_close") or snap.get("prev_close") or 0.0)
             if real_pc > 0:
                 scale = (real_pc / hfq_c) if hfq_c > 0 else 1.0
                 b["prev_close"] = real_pc
-                for k in ("ma55_60m", "ma55_d", "hi10"):
-                    if float(b.get(k) or 0.0) > 0:
-                        b[k] = float(b[k]) * scale
+                raw_m60 = float(b.get("m60_ma55_hfq") or b.get("ma55_60m") or 0.0)
+                raw_md = float(b.get("d_ma55_hfq") or b.get("ma55_d") or 0.0)
+                raw_hi10 = float(struct.get("upper") or b.get("hi10") or 0.0)
+                if raw_m60 > 0:
+                    b["ma55_60m"] = raw_m60 * scale
+                if raw_md > 0:
+                    b["ma55_d"] = raw_md * scale
+                if raw_hi10 > 0:
+                    b["hi10"] = raw_hi10 * scale
             if b:
                 baselines_by_sid[sid] = b
     except Exception:
