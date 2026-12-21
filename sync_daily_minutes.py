@@ -235,6 +235,45 @@ def parse_and_analyze_1m(klines: list[str], target_date: str | None = None) -> d
 
 
 
+def _plan_t_shares(
+    tx_code: str,
+    total_shares: int,
+    target_acct_pct: float,
+    holding_weight_pct: float,
+    side: str = "sell",
+) -> tuple[int, str]:
+    """按 A 股真实交易手数规则折算做 T 股数；返回 (可执行股数, 说明)。"""
+    if total_shares <= 0 or holding_weight_pct <= 0:
+        return 0, ""
+    code6 = "".join(ch for ch in str(tx_code) if ch.isdigit())[-6:]
+    is_star = code6.startswith("688")
+    raw_shares = total_shares * (target_acct_pct / holding_weight_pct)
+
+    if is_star:
+        if side == "buy":
+            if raw_shares < 200:
+                return 0, f"目标{target_acct_pct:.0f}%/约{int(round(raw_shares))}股<科创板200股门槛，实盘跳过"
+            shares = int(round(raw_shares))
+            return shares, f"{shares}股"
+        if total_shares < 200:
+            return 0, f"持仓{total_shares}股<科创板200股，仅支持清仓，不做小仓反T"
+        if raw_shares < 200:
+            return 0, f"目标{target_acct_pct:.0f}%/约{int(round(raw_shares))}股<科创板200股门槛，实盘跳过"
+        shares = min(total_shares, int(round(raw_shares)))
+        if 0 < total_shares - shares < 200:
+            return 0, f"卖{shares}股后余{total_shares - shares}股<200，需全清非反T，跳过"
+        return shares, f"{shares}股"
+
+    lots = int(round(raw_shares / 100.0))
+    shares = lots * 100
+    if side == "sell":
+        shares = min(shares, (total_shares // 100) * 100)
+    if shares < 100:
+        return 0, f"目标{target_acct_pct:.0f}%/约{int(round(raw_shares))}股<100股(1手)门槛，实盘跳过"
+    unit = "份" if code6.startswith(("5", "1")) else "股"
+    return shares, f"{shares}{unit}"
+
+
 def simulate_holding_v36(
     df_1m: pd.DataFrame,
     *,
@@ -249,8 +288,10 @@ def simulate_holding_v36(
     rev_t_vwap: float = 2.0,
     pos_t_vwap: float = -2.0,
     weight_pct: float = 10.0,
+    tx_code: str = "",
+    total_shares: int = 0,
 ) -> dict[str, Any]:
-    """用当日 1 分钟 K 线按 V3.6 规则逐分钟模拟持仓做 T，返回触发信号与模拟增厚收益。"""
+    """用当日 1 分钟 K 线按 V3.6 规则逐分钟模拟持仓做 T（支持按真实持股与手数门槛校验）。"""
     if df_1m.empty or prev_close <= 0:
         return {"bh_ret": 0.0, "t_alpha_acct": 0.0, "signals": []}
 
@@ -278,8 +319,17 @@ def simulate_holding_v36(
 
         if (not dip_sent) and rebound and (930 <= hm <= 1030) and (pct <= -1.0):
             dip_sent = True
-            pos_t = {"entry": c, "peak": c, "seen_vwap": c >= vw, "done": False, "t": ts[11:16]}
-            signals.append(f"{ts[11:16]} B反水下正T@{c:.3f}({pct:+.2f}%)")
+            if total_shares > 0:
+                sh, note = _plan_t_shares(tx_code, total_shares, 5.0, weight_pct, side="buy")
+                if sh <= 0:
+                    signals.append(f"{ts[11:16]} B反水下正T触发@{c:.3f}({note})")
+                else:
+                    eff_w = (sh / total_shares) * weight_pct
+                    pos_t = {"entry": c, "peak": c, "seen_vwap": c >= vw, "done": False, "t": ts[11:16], "w": eff_w, "lbl": note}
+                    signals.append(f"{ts[11:16]} B反水下正T买{note}@{c:.3f}({pct:+.2f}%)")
+            else:
+                pos_t = {"entry": c, "peak": c, "seen_vwap": c >= vw, "done": False, "t": ts[11:16], "w": 5.0, "lbl": ""}
+                signals.append(f"{ts[11:16]} B反水下正T@{c:.3f}({pct:+.2f}%)")
 
         if pos_t and not pos_t["done"]:
             pos_t["peak"] = max(pos_t["peak"], c)
@@ -300,8 +350,9 @@ def simulate_holding_v36(
                     exit_ok = True
             if exit_ok:
                 pos_t["done"] = True
-                t_alpha_acct += 0.05 * gain
-                signals.append(f"{ts[11:16]} 正T兑现@{c:.3f}(T盈{gain:+.2f}%)")
+                t_alpha_acct += (pos_t["w"] / 100.0) * gain
+                sell_lbl = f"卖{pos_t['lbl']}" if pos_t["lbl"] else ""
+                signals.append(f"{ts[11:16]} 正T兑现{sell_lbl}@{c:.3f}(T盈{gain:+.2f}%)")
 
         eff_rev = min(rev_t_vwap, 1.6) if (not allow_pos_t and not is_etf) else rev_t_vwap
         hit_vwap = ((vdev >= eff_rev) and (pct >= (1.2 if is_etf else 2.0))) or (
@@ -319,8 +370,17 @@ def simulate_holding_v36(
                 last_rev_idx, last_rev_p = i, c
                 sell_w = max(3.0, round(weight_pct / (2.0 if not allow_pos_t else 3.0)))
                 saved = (c - close_end) / prev_close * 100.0
-                t_alpha_acct += (sell_w / 100.0) * saved
-                signals.append(f"{ts[11:16]} 反T卖{sell_w:.0f}%@{c:.3f}(较收盘{saved:+.2f}%)")
+                if total_shares > 0:
+                    sh, note = _plan_t_shares(tx_code, total_shares, sell_w, weight_pct, side="sell")
+                    if sh <= 0:
+                        signals.append(f"{ts[11:16]} 反T触发@{c:.3f}({note})")
+                    else:
+                        eff_w = (sh / total_shares) * weight_pct
+                        t_alpha_acct += (eff_w / 100.0) * saved
+                        signals.append(f"{ts[11:16]} 反T卖{note}@{c:.3f}(较收盘{saved:+.2f}%)")
+                else:
+                    t_alpha_acct += (sell_w / 100.0) * saved
+                    signals.append(f"{ts[11:16]} 反T卖{sell_w:.0f}%@{c:.3f}(较收盘{saved:+.2f}%)")
 
     return {
         "bh_ret": round(bh_ret, 2),
@@ -500,7 +560,26 @@ def run_daily_minute_review(
     holdings_list = list(getattr(cfg, "HOLDINGS", []) or []) if cfg else []
     holdings_by_sid = {to_em_secid(h["tx_code"]): h for h in holdings_list}
     pos_weights_map = (getattr(cfg, "POSITION_WEIGHTS", None) or {}) if cfg else {}
+    pos_shares_map = (getattr(cfg, "POSITION_SHARES", None) or {}) if cfg else {}
+    if holdings_list and not pos_shares_map:
+        print("[分钟复盘] 提示：config.py 尚未配置 POSITION_SHARES，持仓回测暂按百分比估算。", flush=True)
+
+    # 先读取 trend_model_lab 的标准快照（含 rebound / allow_pos_t），再叠加盘中基线与真实昨收缩放
     baselines_by_sid: dict[str, dict[str, Any]] = {}
+    snaps_by_tx: dict[str, dict[str, Any]] = {}
+    try:
+        from trend_model_lab import get_core_trend_snapshot
+
+        db_p = getattr(cfg, "DB_PATH", "") if cfg else ""
+        if db_p and os.path.exists(db_p):
+            for h in holdings_list:
+                snap = get_core_trend_snapshot(db_p, h["tx_code"])
+                if isinstance(snap, dict):
+                    snaps_by_tx[h["tx_code"]] = dict(snap)
+                    baselines_by_sid[to_em_secid(h["tx_code"])] = dict(snap)
+    except Exception:
+        pass
+
     try:
         from intraday_minute_monitor import load_intraday_trend_baselines, fetch_a_quotes
 
@@ -509,10 +588,20 @@ def run_daily_minute_review(
         for h in holdings_list:
             tx = h["tx_code"]
             sid = to_em_secid(tx)
-            b = dict(raw_bl.get(tx) or {})
+            snap = snaps_by_tx.get(tx) or {}
+            b = dict(snap)
+            b.update(dict(raw_bl.get(tx) or {}))
+            # 统一修正 B反候选 与 allow_pos_t 字段识别
+            stage_vals = [str(b.get(k, "")) for k in ("stage", "label", "status", "trend", "phase")]
+            stage_rebound = any(("B反" in v and "走弱" not in v and "失守" not in v) for v in stage_vals)
+            b["rebound"] = bool(
+                b.get("rebound") or b.get("b_rebound") or b.get("is_rebound")
+                or snap.get("rebound") or stage_rebound
+            )
+            b["allow_pos_t"] = bool(b.get("allow_pos_t") or snap.get("allow_pos_t"))
             q = quotes.get(tx) or {}
             real_pc = float(q.get("prev_close") or 0.0)
-            hfq_c = float(b.get("prev_close") or b.get("last_close") or 0.0)
+            hfq_c = float(b.get("prev_close") or b.get("last_close") or snap.get("prev_close") or 0.0)
             if real_pc > 0:
                 scale = (real_pc / hfq_c) if hfq_c > 0 else 1.0
                 b["prev_close"] = real_pc
@@ -522,17 +611,7 @@ def run_daily_minute_review(
             if b:
                 baselines_by_sid[sid] = b
     except Exception:
-        try:
-            from trend_model_lab import get_core_trend_snapshot
-
-            db_p = getattr(cfg, "DB_PATH", "") if cfg else ""
-            if db_p and os.path.exists(db_p):
-                for h in holdings_list:
-                    snap = get_core_trend_snapshot(db_p, h["tx_code"])
-                    if isinstance(snap, dict):
-                        baselines_by_sid[to_em_secid(h["tx_code"])] = snap
-        except Exception:
-            pass
+        pass
 
     holding_sims: list[tuple[str, dict[str, Any]]] = []
     summaries: list[dict[str, Any]] = []
@@ -559,19 +638,23 @@ def run_daily_minute_review(
                 if h_cfg is not None:
                     b_info = baselines_by_sid.get(sid, {})
                     pc = float(b_info.get("prev_close") or res["open"])
+                    tx = h_cfg["tx_code"]
+                    sh_cnt = int(pos_shares_map.get(tx) or h_cfg.get("shares") or 0)
                     sim = simulate_holding_v36(
                         df_1m,
                         prev_close=pc,
                         ma55_60m=float(b_info.get("ma55_60m") or 0.0),
                         ma55_d=float(b_info.get("ma55_d") or 0.0),
                         hi10=float(b_info.get("hi10") or 0.0),
-                        is_etf=h_cfg["tx_code"].startswith(("sh5", "sz1")),
+                        is_etf=tx.startswith(("sh5", "sz1")),
                         allow_pos_t=bool(b_info.get("allow_pos_t", False)),
                         rebound=bool(b_info.get("rebound", False)),
                         stop_pct=float(h_cfg.get("stop_pct", -5.0)),
                         rev_t_vwap=float(h_cfg.get("rev_t_vwap", 2.0)),
                         pos_t_vwap=float(h_cfg.get("pos_t_vwap", -2.0)),
-                        weight_pct=float(pos_weights_map.get(h_cfg["tx_code"], 10.0)),
+                        weight_pct=float(pos_weights_map.get(tx, 10.0)),
+                        tx_code=tx,
+                        total_shares=sh_cnt,
                     )
                     res["v36_sim"] = sim
                     holding_sims.append((res["name"], sim))
@@ -618,9 +701,10 @@ def run_daily_minute_review(
         )
     if holding_sims:
         total_alpha = sum(s["t_alpha_acct"] for _, s in holding_sims)
+        lot_tag = "已按实盘手数校验" if pos_shares_map else "按百分比估算"
         lines.extend([
             "",
-            f"## 持仓 V3.6 盘中分钟级策略回测（模拟做 T 合计账户增厚：{total_alpha:+.3f}%）",
+            f"## 持仓 V3.6 盘中分钟级策略回测（{lot_tag}｜模拟做 T 合计账户增厚：{total_alpha:+.3f}%）",
             "",
             "| 持仓 | 不动收益 | 模拟做T账户贡献 | 触发信号流水 |",
             "| :--- | ---: | ---: | :--- |",
