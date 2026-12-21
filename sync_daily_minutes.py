@@ -474,15 +474,20 @@ def run_daily_minute_review(
     pos_weights_map = (getattr(cfg, "POSITION_WEIGHTS", None) or {}) if cfg else {}
     baselines_by_sid: dict[str, dict[str, Any]] = {}
     try:
-        from intraday_minute_monitor import load_intraday_trend_baselines
+        from intraday_minute_monitor import fetch_a_quotes, load_intraday_trend_baselines
         tb = load_intraday_trend_baselines() or {}
+        hold_tx = [h["tx_code"] for h in (getattr(cfg, "HOLDINGS", []) or [])]
+        live_q = fetch_a_quotes(hold_tx) if hold_tx else {}
         for tx_code, b in tb.items():
             box = b.get("structure") or {}
+            hfq_close = float(b.get("close") or 0.0)
+            real_pc = float((live_q.get(tx_code) or {}).get("prev_close") or 0.0)
+            scale = (real_pc / hfq_close) if (real_pc > 0 and hfq_close > 0) else 1.0
             baselines_by_sid[to_em_secid(tx_code)] = {
-                "prev_close": float(b.get("close") or b.get("prev_close") or 0.0),
-                "ma55_60m": float(b.get("ma55_60m") or 0.0),
-                "ma55_d": float(b.get("ma55_d") or 0.0),
-                "hi10": float(b.get("hi10") or box.get("upper") or 0.0),
+                "prev_close": real_pc if real_pc > 0 else hfq_close,
+                "ma55_60m": float(b.get("ma55_60m") or 0.0) * scale,
+                "ma55_d": float(b.get("ma55_d") or 0.0) * scale,
+                "hi10": float(b.get("hi10") or box.get("upper") or 0.0) * scale,
                 "allow_pos_t": bool(b.get("allow_pos_t", False)),
                 "rebound": bool(box.get("rebound", False)),
             }
