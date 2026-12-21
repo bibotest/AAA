@@ -463,67 +463,89 @@ def run_daily_minute_review(
     sleep_sec: float = 0.35,
     push_fn: Callable[[str, str], bool] | None = None,
 ) -> Path:
-    """执行盘后分钟 K 拉取、分析、持仓 V3.6 回测，默认缓存到 minute_cache/*.csv.gz，重跑零网络秒出。"""
+    """执行盘后分钟 K 拉取/复盘分析，默认本地留存 csv.gz 缓存并在当日重复执行时零网络复用。"""
     today = datetime.now(BJ_TZ).strftime("%Y-%m-%d")
-    mode_lbl = "全市场" if full_market else "核心池"
     cache_dir = BASE_DIR / "minute_cache"
     cache_dir.mkdir(parents=True, exist_ok=True)
-    cache_path = cache_dir / f"minutes_1m_{today}_{'full' if full_market else 'core'}.csv.gz"
+    mode_key = "full" if full_market else "core"
+    mode_lbl = "全市场" if full_market else "核心池"
+    cache_path = cache_dir / f"minutes_1m_{today}_{mode_key}.csv.gz"
 
-    cached_df = None
+    cached_df: pd.DataFrame | None = None
     if cache_path.exists() and not force_refresh:
         try:
-            tmp_df = pd.read_csv(cache_path, dtype={"secid": str, "name": str, "ts": str})
-            if not tmp_df.empty:
+            tmp_df = pd.read_csv(cache_path, dtype={"secid": str, "ts": str})
+            if not tmp_df.empty and "secid" in tmp_df.columns:
                 cached_df = tmp_df
-        except Exception:
-            cached_df = None
+        except Exception as exc:
+            print(f"[分钟复盘] 本地缓存读取失败，将重新拉取: {exc}", flush=True)
 
     if cached_df is not None:
-        targets = [
-            (str(sid), str(g["name"].iloc[0]) if "name" in g.columns else str(sid))
-            for sid, g in cached_df.groupby("secid", sort=False)
-        ]
-        print(f"[分钟复盘] 命中本地缓存 minute_cache/{cache_path.name}（共 {len(targets)} 只，零网络重跑回测）", flush=True)
+        n_cached = int(cached_df["secid"].nunique())
+        print(
+            f"[分钟复盘] 命中本地缓存 {cache_path.relative_to(BASE_DIR).as_posix()}（共 {n_cached} 只，零网络请求）",
+            flush=True,
+        )
+        targets = []
+        for sid, grp in cached_df.groupby("secid", sort=False):
+            nm = str(grp["name"].iloc[0]) if "name" in grp.columns and pd.notna(grp["name"].iloc[0]) else str(sid)
+            targets.append((str(sid), nm))
     else:
         targets = collect_target_codes(full_market=full_market)
-        print(f"[分钟复盘] 开始拉取 {today} {mode_lbl}（共 {len(targets)} 只，礼貌间隔 {sleep_sec}s）...", flush=True)
+        print(
+            f"[分钟复盘] 开始拉取 {today} {mode_lbl}（共 {len(targets)} 只，礼貌间隔 {sleep_sec}s）...",
+            flush=True,
+        )
 
-    holdings_by_sid = {to_em_secid(h["tx_code"]): h for h in (getattr(cfg, "HOLDINGS", []) or [])} if cfg else {}
+    holdings_list = list(getattr(cfg, "HOLDINGS", []) or []) if cfg else []
+    holdings_by_sid = {to_em_secid(h["tx_code"]): h for h in holdings_list}
     pos_weights_map = (getattr(cfg, "POSITION_WEIGHTS", None) or {}) if cfg else {}
     baselines_by_sid: dict[str, dict[str, Any]] = {}
     try:
-        from intraday_minute_monitor import fetch_a_quotes, load_intraday_trend_baselines
-        tb = load_intraday_trend_baselines() or {}
-        hold_tx = [h["tx_code"] for h in (getattr(cfg, "HOLDINGS", []) or [])]
-        live_q = fetch_a_quotes(hold_tx) if hold_tx else {}
-        for tx_code, b in tb.items():
-            box = b.get("structure") or {}
-            hfq_close = float(b.get("close") or 0.0)
-            real_pc = float((live_q.get(tx_code) or {}).get("prev_close") or 0.0)
-            scale = (real_pc / hfq_close) if (real_pc > 0 and hfq_close > 0) else 1.0
-            baselines_by_sid[to_em_secid(tx_code)] = {
-                "prev_close": real_pc if real_pc > 0 else hfq_close,
-                "ma55_60m": float(b.get("ma55_60m") or 0.0) * scale,
-                "ma55_d": float(b.get("ma55_d") or 0.0) * scale,
-                "hi10": float(b.get("hi10") or box.get("upper") or 0.0) * scale,
-                "allow_pos_t": bool(b.get("allow_pos_t", False)),
-                "rebound": bool(box.get("rebound", False)),
-            }
-    except Exception as _be:
-        print(f"[分钟复盘] 基线加载告警: {_be}", flush=True)
+        from intraday_minute_monitor import load_intraday_trend_baselines, fetch_a_quotes
+
+        raw_bl = load_intraday_trend_baselines() or {}
+        quotes = fetch_a_quotes([h["tx_code"] for h in holdings_list]) if holdings_list else {}
+        for h in holdings_list:
+            tx = h["tx_code"]
+            sid = to_em_secid(tx)
+            b = dict(raw_bl.get(tx) or {})
+            q = quotes.get(tx) or {}
+            real_pc = float(q.get("prev_close") or 0.0)
+            hfq_c = float(b.get("prev_close") or b.get("last_close") or 0.0)
+            if real_pc > 0:
+                scale = (real_pc / hfq_c) if hfq_c > 0 else 1.0
+                b["prev_close"] = real_pc
+                for k in ("ma55_60m", "ma55_d", "hi10"):
+                    if float(b.get(k) or 0.0) > 0:
+                        b[k] = float(b[k]) * scale
+            if b:
+                baselines_by_sid[sid] = b
+    except Exception:
+        try:
+            from trend_model_lab import get_core_trend_snapshot
+
+            db_p = getattr(cfg, "DB_PATH", "") if cfg else ""
+            if db_p and os.path.exists(db_p):
+                for h in holdings_list:
+                    snap = get_core_trend_snapshot(db_p, h["tx_code"])
+                    if isinstance(snap, dict):
+                        baselines_by_sid[to_em_secid(h["tx_code"])] = snap
+        except Exception:
+            pass
 
     holding_sims: list[tuple[str, dict[str, Any]]] = []
     summaries: list[dict[str, Any]] = []
     frames: list[pd.DataFrame] = []
     failed = 0
+
     for idx, (sid, label) in enumerate(targets, 1):
         try:
             if cached_df is not None:
                 sub = cached_df[cached_df["secid"] == sid]
-                name = str(sub["name"].iloc[0]) if ("name" in sub.columns and not sub.empty) else label
+                name = str(sub["name"].iloc[0]) if "name" in sub.columns and not sub.empty else label
                 klines = [
-                    f"{r.ts},{r.open},{r.close},{r.high},{r.low},{r.vol},{r.amt},0.0"
+                    f"{r.ts},{r.open},{r.close},{r.high},{r.low},{r.vol},{r.amt}"
                     for r in sub.itertuples(index=False)
                 ]
             else:
@@ -554,29 +576,36 @@ def run_daily_minute_review(
                     res["v36_sim"] = sim
                     holding_sims.append((res["name"], sim))
                 summaries.append(res)
-                if keep_raw and cached_df is None:
-                    df_1m.insert(0, "name", res["name"])
-                    df_1m.insert(0, "secid", sid)
-                    frames.append(df_1m)
+                if cached_df is None and keep_raw:
+                    save_df = df_1m.copy()
+                    save_df.insert(0, "name", res["name"])
+                    save_df.insert(0, "secid", sid)
+                    frames.append(save_df)
         except Exception as exc:
             failed += 1
             print(f"  [跳过] {label}({sid}): {exc}", flush=True)
         if cached_df is None and idx < len(targets):
             time.sleep(sleep_sec)
 
-    if keep_raw and frames and cached_df is None:
+    if cached_df is None and keep_raw and frames:
         pd.concat(frames, ignore_index=True).to_csv(cache_path, index=False, compression="gzip")
-        print(f"[分钟复盘] 已保存本地缓存: minute_cache/{cache_path.name}", flush=True)
-    elif (not keep_raw) and cache_path.exists():
+        print(f"[分钟复盘] 已保存本地缓存: {cache_path.relative_to(BASE_DIR).as_posix()}", flush=True)
+    elif not keep_raw and cache_path.exists():
         cache_path.unlink(missing_ok=True)
+        print(f"[分钟复盘] 已按参数清理本地缓存: {cache_path.name}", flush=True)
+
+    tmp_dir = BASE_DIR / "tmp_minutes" / today
+    if tmp_dir.exists():
+        shutil.rmtree(tmp_dir, ignore_errors=True)
 
     summaries.sort(key=lambda x: x["intraday_ret"], reverse=True)
     report_path = BASE_DIR / f"daily_minute_review_{today}.md"
-    cache_status = f"已缓存至 minute_cache/{cache_path.name}" if keep_raw else "已清理"
+    cache_rel = cache_path.relative_to(BASE_DIR).as_posix()
+    cache_note = f"已保留本地缓存 `{cache_rel}`（复跑零网络复用）" if keep_raw else "已按 --cleanup 参数清理"
     lines = [
         f"# {today} 盘后分钟 K 线复盘报告（{mode_lbl}）",
         f"- 成功分析：**{len(summaries)}** 只｜失败跳过：{failed} 只",
-        f"- 原始分钟数据：{cache_status}",
+        f"- 原始分钟数据：{cache_note}",
         "",
         "| 标的 | 开 / 高(@时点) / 低(@时点) / 收 | 日内涨跌 | 均价上方占比 | 均价偏离区间 | 5m最大脉冲 | 成交额(亿) |",
         "| :--- | :--- | ---: | ---: | :--- | ---: | ---: |",
@@ -599,33 +628,16 @@ def run_daily_minute_review(
         for h_name, sim in holding_sims:
             sig_txt = "；".join(sim["signals"]) if sim["signals"] else "全天静默"
             lines.append(f"| {h_name} | {sim['bh_ret']:+.2f}% | {sim['t_alpha_acct']:+.3f}% | {sig_txt} |")
-    report_path.write_text("
-".join(lines) + "
-", encoding="utf-8")
+    report_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     if push_fn and summaries:
-        top_lines = "
-".join(
+        top_lines = "\n".join(
             f"- **{s['name']}**：日内 {s['intraday_ret']:+.2f}%｜均价上方 {s['above_vwap_pct']:.0f}%｜5m脉冲 {s['max_5m_jump']:+.2f}%"
             for s in summaries[:6]
         )
-        sim_block = ""
-        if holding_sims:
-            tot_a = sum(s["t_alpha_acct"] for _, s in holding_sims)
-            sim_rows = "
-".join(
-                f"- **{hn}**：不动 {sm['bh_ret']:+.2f}%｜做T {sm['t_alpha_acct']:+.3f}%｜{'；'.join(sm['signals']) if sm['signals'] else '静默'}"
-                for hn, sm in holding_sims
-            )
-            sim_block = f"
-
-### 持仓 V3.6 做 T 回测（合计 {tot_a:+.3f}%）
-{sim_rows}"
         push_fn(
             f"【17:00盘后分钟复盘】已分析 {len(summaries)} 只（{mode_lbl}）",
-            f"已完成 {today} 1m/5m/15m/60m 分钟级统计，报告已保存至 `{report_path.name}`。
-
-{top_lines}{sim_block}",
+            f"已完成 {today} 1m/5m/15m/60m 分钟级统计，报告已保存至 `{report_path.name}`。\n\n{top_lines}",
         )
     return report_path
 
