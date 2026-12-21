@@ -744,8 +744,8 @@ def main() -> None:
     ap.add_argument("--full", action="store_true", help="拉取全市场 5200+ 只（耗时约 2 小时）")
     ap.add_argument("--keep", action="store_true", help="保留压缩后的 Parquet 文件（默认分析完自动清理）")
     ap.add_argument("--sleep", type=float, default=0.35, help="单只请求礼貌间隔秒数（默认 0.35）")
-    ap.add_argument("--cleanup", action="store_true", help="??????????")
-    ap.add_argument("--refresh", action="store_true", help="???????????????")
+    ap.add_argument("--cleanup", action="store_true", help="分析完成后删除当日原始分钟缓存（默认保留）")
+    ap.add_argument("--refresh", action="store_true", help="忽略本地缓存，强制重新拉取当日分钟数据")
     args = ap.parse_args()
     run_daily_minute_review(full_market=args.full, keep_raw=(not args.cleanup), force_refresh=args.refresh, sleep_sec=args.sleep)
 

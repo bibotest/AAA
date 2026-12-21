@@ -1,51 +1,22 @@
-# AAA · A 股行情与交易信号研究
+# AAA 个人 A 股量化监控与复盘系统（V3.6）
 
-`main` 保留已确认的运行版本，`dev` 用于日常开发。`v3.0.0` 标记原始 V3 代码，不代表已验证策略收益。参见 [开发约定](CLAUDE.md)、[单日基准记录](docs/research/v3.0.0.md)、[V3.1 离线验证](docs/research/v3.1-offline.md)、[策略研究模板](docs/research/TEMPLATE.md)。
+## 每日运行速查（只记这 2 条）
 
-## 新环境（Windows Git Bash）
+| 时段 | 执行命令 | 作用 |
+| :--- | :--- | :--- |
+| **09:00 盘前启动（全天常驻）** | `python intraday_minute_monitor.py` | 盘中持仓/观察池/大盘/主线板块监控 + NGA 狼楼轮询 + 17:00 自动盘后分钟复盘 |
+| **15:30 盘后 / 晚间执行一次** | `python daily_scanner.py` | 更新本地日线 SQLite 数据库并生成次日 `watchlist.json` 观察池 |
+| **随时手动复盘（可选）** | `python sync_daily_minutes.py` | 命中本地 `minute_cache/*.csv.gz` 零网络复跑；加 `--refresh` 强制重拉、`--cleanup` 删缓存 |
 
-在项目根目录执行，以下命令以 Python 3.14 为例。已有环境可跳过创建步骤。
+## 目录结构
 
-```bash
-git switch dev
-python -m venv .venv
-source .venv/Scripts/activate
-python -m pip install -r requirements.txt
-cp -n config.example.py config.py
-python -m unittest discover -s tests -v
-```
+- **核心启动入口**：`intraday_minute_monitor.py`、`daily_scanner.py`、`sync_daily_minutes.py`
+- **核心策略模块**：`lot_sizing.py`（实盘手数与轻仓全 T）、`rebound.py`（B 反结构）、`trend_model_lab.py`（MA55 趋势基线）、`sentiment_pool.py`（连板情绪池）、`market_radars.py`（大盘/外盘雷达）、`sector_radar.py`（主线板块雷达）、`nga_wolf_monitor.py`（狼楼监控）
+- **本地建库与备份**：`build_local_db.py`、`backup_db.py`
+- **低频运维工具 (`tools/`)**：`sync_etf_and_minutes.py`、`fetch_hist_5m_baostock.py`、`dev.sh`
+- **历史归档 (`archive/`)**：`upgrade_v34.py`、`setup_windows_tasks.py`、`branch_ab_compare.py`、`research_rebound.py`
+- **单元测试 (`tests/`)**：运行 `python -m unittest discover -s tests -v`
 
-模板默认无持仓、无板块，未设置 `SERVERCHAN_KEY` 环境变量时不推送。只在本机的 `config.py` 填写持仓和板块。离线测试使用模板和临时数据，不需要真实配置或行情库。
+## 本地配置说明
 
-- `python build_local_db.py`：联网建库；`--update` 只补最近 10 根日线，不保证补全更早缺口。
-- `python daily_scanner.py`：盘后扫描，可能联网并写入次日观察清单及推送记录。
-- `python intraday_minute_monitor.py`：持续盯盘，启动时可能发通知。不用于离线测试。
-
-## 日常开发
-
-```bash
-bash tools/dev.sh sync
-# 修改后先运行专项验证，逐个暂存本次文件，例如 git add -- tests/test_offline.py
-git diff --cached
-bash tools/dev.sh finish 'test: 增加盘后选股回归用例'
-```
-
-`sync` 只快进更新干净的 `dev`。`finish` 检查暂存区和远程起点，运行离线测试，成功后提交并仅推送到 `origin/dev`，最后核对提交号。脚本按 `bibotest/AAA` 的标准 GitHub HTTPS 或 SSH 地址校验远端。助手按任务调用流程，不会在编辑器每次保存时上传文件；手动开发需自己执行。忽略规则不能识别源代码里写死的密钥，提交前仍须审查差异。
-
-若推送失败，保留本地提交。先 `git fetch origin`，检查 `git log --oneline --left-right origin/dev...dev`，核实待发布内容并重新测试，确认仅含预期提交后再用 `git push origin dev:dev`。出现分叉先协调，禁止强推。
-
-发布时核对 `git diff main...dev`、测试和策略档案，经确认再合入 `main` 并标记重要版本。需要并行运行稳定版时，可在开发目录执行 `git worktree add ../AAA-stable main`，单独准备环境与配置；不要让两个版本共用可写的数据库、观察清单或推送状态。旧标签可在新目录用 `git worktree add --detach ../AAA-baseline v3.0.0` 查看。
-
-## 数据库备份与恢复
-
-迁移或批量改写前，预留至少一份完整数据库的空间，运行：
-
-```bash
-python backup_db.py
-# 指定独立备份位置或其他源库（示例）
-python backup_db.py --source ashare_20y.db --output E:/AAA-backups
-```
-
-默认从 `config.DB_PATH` 只读打开，使用 SQLite 在线备份 API 包含已提交的 WAL 数据。备份经 `quick_check` 和日线表非空校验后才在 `backups/` 下生成时间戳文件；目标文件系统须支持硬链接（如 NTFS）。备份失败时停止迁移。定期将校验过的快照另存到独立磁盘，本地同盘副本不能防止磁盘损坏。
-
-恢复时先停止相关写入，保留原库及其 WAL/SHM 文件。将快照复制到**全新文件名**，通过本地 `config.py` 的 `DB_PATH` 指向副本，检查 `PRAGMA integrity_check`、日线行数、最新交易日和程序兼容性，通过后再恢复使用。不要覆盖正在打开的数据库；Git 回退不会还原本地数据。
+复制 `config.example.py` 为 `config.py`（已被 `.gitignore` 忽略，永不上传）并填写 `SERVERCHAN_KEY`、`HOLDINGS`、`POSITION_WEIGHTS`、`POSITION_SHARES`。

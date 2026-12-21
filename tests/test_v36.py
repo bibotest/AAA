@@ -61,7 +61,7 @@ class V36UnitTest(unittest.TestCase):
         import lot_sizing as ls
         s_star, msg_star = ls.calc_sell_plan('sh688521', 233, 0.5)
         self.assertEqual(s_star, 233)
-        self.assertIn('200?', msg_star)
+        self.assertIn('200股', msg_star)
         b_star_no, _ = ls.calc_buy_plan('sh688521', 90.8, 10000)
         self.assertEqual(b_star_no, 0)
         s_main, _ = ls.calc_sell_plan('sz300502', 600, 0.5)

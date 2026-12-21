@@ -93,6 +93,24 @@ def get_pos_shares() -> dict[str, int]:
     return {}
 
 
+def _format_live_lot_hint(code: str, price: float, side: str, target_ratio: float, target_acct_pct: float = 0.0) -> str:
+    """按 config.py 的 POSITION_SHARES 生成实盘可下单股数提示（未配置时返回空串）。"""
+    shares_map = get_pos_shares()
+    held = int(shares_map.get(code, 0) or 0)
+    if held <= 0 or price <= 0:
+        return ""
+    if side == "sell":
+        _, msg = calc_sell_plan(code, held, target_ratio)
+        return f"｜实盘手数：{msg}" if msg else ""
+    target_yuan = held * price * target_ratio
+    if target_yuan <= 0 and target_acct_pct > 0:
+        acct = estimate_account_yuan(shares_map, get_pos_weights(), {code: price})
+        target_yuan = acct * (target_acct_pct / 100.0)
+    _, msg = calc_buy_plan(code, price, target_yuan)
+    return f"｜实盘手数：{msg}" if msg else ""
+
+
+
 def get_nga_cookie() -> str:
     return str(getattr(cfg, "NGA_COOKIE", "") or "").strip()
 
@@ -411,10 +429,12 @@ def check_structure(
     cut_half = max(5.0, round(pw / 2.0)) if pw > 0 else 0
     probe_cap = min(5.0, max(3.0, round(avail_cash / 4.0))) if avail_cash >= 3 else 0.0
     if event in ('BREAK', 'BREAK_VOLUME') and pw > 0:
-        pos_hint = f"｜仓位参考：当前约{pw:.0f}%仓，建议防守减仓 {cut_third:.0f}%~{cut_half:.0f}%（核对可卖底仓，不自动卖出）"
+        lot_txt = _format_live_lot_hint(code, q['price'], 'sell', 0.5)
+        pos_hint = f"｜仓位参考：当前约{pw:.0f}%仓，建议防守减仓 {cut_third:.0f}%~{cut_half:.0f}%{lot_txt}（核对可卖底仓，不自动卖出）"
     elif event == 'DIP':
+        lot_txt = _format_live_lot_hint(code, q['price'], 'buy', 1.0 / 3.0, probe_cap)
         pos_hint = (
-            f"｜仓位参考：当前约{pw:.0f}%仓，模拟正T严格限 ≤{probe_cap:.0f}% 总资金（跌破日低或 {h['stop_pct']:.0f}% 立刻放弃）"
+            f"｜仓位参考：当前约{pw:.0f}%仓，B反正T按持仓1/3参考{lot_txt}（跌破日低或 {h['stop_pct']:.0f}% 立刻放弃）"
             if probe_cap > 0 else f"｜仓位参考：当前约{pw:.0f}%仓，可用现金不足仅观察"
         )
     elif event in ('UP', 'UP_VOLUME') and pw > 0:
@@ -715,7 +735,7 @@ def run_monitor_loop() -> None:
             save_daily_state(daily_state)
             threading.Thread(
                 target=run_daily_minute_review,
-                kwargs={'full_market': False, 'keep_raw': False, 'push_fn': push_wechat},
+                kwargs={'full_market': False, 'keep_raw': True, 'push_fn': push_wechat},
                 daemon=True,
             ).start()
 
@@ -1187,10 +1207,12 @@ def run_monitor_loop() -> None:
                     if hit_m60_resist and not hit_vwap_rev
                     else f"高于分时均价 {q['vwap']:.3f} 达 {q['vwap_dev']:+.2f}%"
                 )
+                rev_ratio = 0.5 if not allow_pos_t else (1.0 / 3.0)
+                lot_txt = _format_live_lot_hint(code, q["price"], "sell", rev_ratio)
                 def_hint = (
-                    f"当前处于 `{t_state}`，借反抽果断反T/减仓 **{sell_pct:.0f}%**（约现有 {pw:.0f}% 仓的一半），不急着接回。"
+                    f"当前处于 `{t_state}`，借反抽果断反T/减仓 **{sell_pct:.0f}%**（约现有 {pw:.0f}% 仓的一半）{lot_txt}，不急着接回。"
                     if not allow_pos_t
-                    else f"建议先高抛 **{sell_pct:.0f}%**（约现有 {pw:.0f}% 仓的 1/3），回踩均价 {q['vwap']:.3f} 再考虑接回。"
+                    else f"建议先高抛 **{sell_pct:.0f}%**（约现有 {pw:.0f}% 仓的 1/3）{lot_txt}，回踩均价 {q['vwap']:.3f} 再考虑接回。"
                 )
                 rev_key = f"hold_{code}_rev_t"
                 if price_moved_enough(daily_state, rev_key, q["price"], 1.2) and push_with_cooldown(
@@ -1205,11 +1227,12 @@ def run_monitor_loop() -> None:
 
             elif allow_pos_t and q["vwap_dev"] <= h["pos_t_vwap"] and q["pct"] <= -1.5:
                 buy_pct = min(8.0, max(5.0, round(pw / 4.0)))
+                lot_txt = _format_live_lot_hint(code, q["price"], "buy", 1.0 / 3.0, buy_pct)
                 if push_with_cooldown(
                     daily_state, f"hold_{code}_pos_t",
                     f"【正T低吸·买{buy_pct:.0f}%】{name} {q['pct']:+.2f}%",
                     f"现价 **{q['price']:.3f}**（当前 {pw:.0f}% 仓｜MA55：`{t_state}`），低于均价 {q['vwap']:.3f} 达 **{q['vwap_dev']:+.2f}%**。\n"
-                    f"**仓位建议**：趋势多头支持正T，建议低吸 **{buy_pct:.0f}%** 总资金，后续按压力位+分时量价滞涨动态提示兑现。{sent_note}",
+                    f"**仓位建议**：趋势多头支持正T，建议低吸 **{buy_pct:.0f}%** 总资金{lot_txt}，后续按压力位+分时量价滞涨动态提示兑现。{sent_note}",
                 ):
                     daily_state.setdefault("open_pos_t", {})[code] = {"price": float(q["price"]), "peak": float(q["price"]), "seen_above_vwap": False, "sent_exit": False}
                     daily_state["allocated_cash_pct"] = float(daily_state.get("allocated_cash_pct", 0.0)) + float(buy_pct)
