@@ -207,19 +207,234 @@ class V36UnitTest(unittest.TestCase):
         self.assertEqual(len(b60), 4)
         self.assertEqual([ts.strftime("%H:%M") for ts in b60.index], ["10:30", "11:30", "14:00", "15:00"])
 
+    def test_normalize_quote_vol_vwap_star_market(self) -> None:
+        import intraday_minute_monitor as imm
+        # 科创板芯原股份按“股”返回成交量 5,000,000 股，成交额 43,000 万元 -> 均价 86.0 元，折算 50,000 手
+        vol_hand, vwap, ok = imm.normalize_quote_vol_vwap("sh688521", 5_000_000, 43_000.0, 84.5, 88.0)
+        self.assertTrue(ok)
+        self.assertAlmostEqual(vol_hand, 50_000.0)
+        self.assertAlmostEqual(vwap, 86.0, places=2)
+        # 普通主板按“手”返回成交量 50,000 手，成交额 43,000 万元 -> 均价 86.0 元，保持 50,000 手
+        vol_hand2, vwap2, ok2 = imm.normalize_quote_vol_vwap("sz300461", 50_000, 43_000.0, 84.5, 88.0)
+        self.assertTrue(ok2)
+        self.assertAlmostEqual(vol_hand2, 50_000.0)
+        self.assertAlmostEqual(vwap2, 86.0, places=2)
+
+    def test_should_push_risk_stop_stepped(self) -> None:
+        import intraday_minute_monitor as imm
+        st: dict = {}
+        self.assertTrue(imm.should_push_risk_stop(st, "sz300461", -5.2))
+        st["last_risk_stop_pct"]["sz300461"] = -5.2
+        self.assertFalse(imm.should_push_risk_stop(st, "sz300461", -6.5))
+        self.assertTrue(imm.should_push_risk_stop(st, "sz300461", -7.3))
+
+    def test_broad_ma55_broken_blocks_dip_and_dynamic_minute_targets(self) -> None:
+        from datetime import datetime
+        from unittest.mock import patch
+        import intraday_minute_monitor as imm
+        from tools import sync_etf_and_minutes as sem
+
+        targets = sem.build_minute_targets([{"tx_code": "sz300461", "name": "田中精机"}])
+        self.assertIn(("sz300461", "300461.SZ", "田中精机", False), targets)
+
+        st = {
+            "date": "2026-12-22",
+            "broad_ma55_broken": True,
+            "holding_state": {},
+            "structure_locks": {},
+            "last_alert": {},
+        }
+        h = {"tx_code": "sh588170", "name": "科创半导ETF", "stop_pct": -3.0}
+        q = {"price": 0.76, "prev_close": 0.78, "open": 0.78, "low": 0.758, "high": 0.785, "pct": -2.56, "vwap": 0.77, "vwap_valid": True, "vol_hand": 10000}
+        base = {"last_date": "2026-12-21", "close": 0.78, "structure": {"lower": 0.75, "upper": 0.82, "broken": False}}
+        with patch.object(imm, "live_event", return_value=("DIP", "回踩测试")), \
+             patch.object(imm, "push_wechat") as mock_push:
+            imm.check_structure(st, h, base, q, datetime(2026, 12, 22, 10, 15), True, prev_td="2026-12-21")
+            mock_push.assert_not_called()
+
+    def test_position_history_t1_and_cleared_diff(self) -> None:
+        import position_history as ph
+        import trend_model_lab as tml
+
+        hist = {
+            "2026-12-21": {
+                "positions": {
+                    "sz300502": {"name": "新易盛", "shares": 600, "weight_pct": 30.0},
+                    "sh688521": {"name": "芯原股份", "shares": 233, "weight_pct": 7.0},
+                    "sh588170": {"name": "科创半导ETF", "shares": 152500, "weight_pct": 30.0},
+                    "sz159952": {"name": "创业板ETF", "shares": 11700, "weight_pct": 10.0},
+                }
+            },
+            "2026-12-22": {
+                "positions": {
+                    "sh588170": {"name": "科创半导ETF", "shares": 95700, "weight_pct": 21.75},
+                    "sz300461": {"name": "田中精机", "shares": 800, "cost": 56.248, "weight_pct": 13.13, "opened_date": "2026-12-22"},
+                    "sz159952": {"name": "创业板ETF", "shares": 13000, "weight_pct": 5.47},
+                }
+            },
+        }
+        prev_d, rows = ph.build_review_positions("2026-12-22", [], history=hist)
+        self.assertEqual(prev_d, "2026-12-21")
+        by_code = {r["tx_code"]: r for r in rows}
+        # 田中精机当日新开：T+1 锁定，可卖底仓为 0
+        self.assertTrue(by_code["sz300461"]["t1_locked"])
+        self.assertEqual(by_code["sz300461"]["start_shares"], 0)
+        self.assertEqual(ph.get_sellable_shares("sz300461", "2026-12-22", config_shares=800, history=hist), 0)
+        # 次日 2026-12-23 起田中精机可卖底仓解锁为 800 股
+        self.assertEqual(ph.get_sellable_shares("sz300461", "2026-12-23", config_shares=800, history=hist), 800)
+        # 新易盛与芯原股份今日清仓，必须保留在 12-22 复盘中
+        self.assertTrue(by_code["sz300502"]["cleared_today"])
+        self.assertEqual(by_code["sz300502"]["start_shares"], 600)
+        self.assertTrue(by_code["sh688521"]["cleared_today"])
+        # 科创半导ETF 净减 56,800 份
+        self.assertEqual(by_code["sh588170"]["delta_shares"], -56800)
+        # trend_model_lab 动态合并持仓
+        targets = tml.get_targets([{"tx_code": "sz300461", "name": "田中精机"}])
+        self.assertIn(("300461.SZ", "田中精机", False), targets)
+
+    def test_build_daily_narrative_section_includes_sectors_and_holdings(self) -> None:
+        boards = [
+            {
+                "code": "BK01",
+                "name": "免税概念",
+                "type": "概念",
+                "pct": 4.25,
+                "amt_yi": 185.0,
+                "leaders": [{"code": "603069", "name": "海汽集团", "pct": 10.0, "amt_yi": 4.2, "is_leader": True}],
+            }
+        ]
+        sims = [("田中精机", {"action_tag": "今日新开(0→800｜T+1锁定)", "bh_ret": -1.34, "t_alpha_acct": 0.0, "signals": []})]
+        lines = sm.build_daily_narrative_section(
+            "2026-12-22",
+            summaries=[{"secid": "0.300461", "name": "田中精机", "intraday_ret": -2.23, "above_vwap_pct": 7.0}],
+            holding_sims=sims,
+            hot_boards=boards,
+            wl_payload={"bull_env": False, "relay_friendly": False, "seal_rate": 53.3, "items": [{"name": "招商蛇口", "tier_label": "UZI低位倍量"}]},
+            day_snap={"position_pct": 40.35, "day_pnl": -21527.0},
+            chi_map={"sz300461": {"name": "田中精机"}},
+        )
+        txt = "\n".join(lines)
+        self.assertIn("当日综合复盘", txt)
+        self.assertIn("免税概念", txt)
+        self.assertIn("★海汽集团", txt)
+        self.assertIn("40.4%", txt)
+        self.assertIn("【池哥哥同观点】", txt)
+
+    def test_classify_news_impact_bearish_and_bullish(self) -> None:
+        import market_radars as mr
+        r1 = mr.classify_news_impact("OpenAI新模型Ada靠软件优化推理效率，可降低72%硬件投入")
+        self.assertIsNotNone(r1)
+        self.assertEqual(r1["level"], "BEARISH")
+        self.assertIn("海外算力", r1["tag"])
+
+        r2 = mr.classify_news_impact("市场传闻英伟达下调订单并砍单部分光模块")
+        self.assertIsNotNone(r2)
+        self.assertEqual(r2["level"], "BEARISH")
+
+        r3 = mr.classify_news_impact("美国芯片法案落地，进一步收紧光刻机出口限制")
+        self.assertIsNotNone(r3)
+        self.assertEqual(r3["level"], "BEARISH")
+        self.assertIn("半导体产能", r3["tag"])
+
+        r4 = mr.classify_news_impact("中央汇金公告继续增持宽基ETF维护市场稳定")
+        self.assertIsNotNone(r4)
+        self.assertEqual(r4["level"], "BULLISH")
+        self.assertIn("政策稳市", r4["tag"])
+
+    def test_v39_compute_daily_new_cap_and_auction_ratio(self) -> None:
+        import intraday_minute_monitor as imm
+        c0 = imm.compute_daily_new_cap(limit_down_cnt=35, cash_pct=60.0)
+        self.assertEqual(c0["cap_pct"], 0.0)
+        self.assertIn("0成", c0["label"])
+
+        c1 = imm.compute_daily_new_cap(overnight_major_bear=True, broad_gap_pct=-1.2, cash_pct=60.0)
+        self.assertEqual(c1["cap_pct"], 0.0)
+
+        c2 = imm.compute_daily_new_cap(broad_ma55_broken=True, cash_pct=60.0)
+        self.assertEqual(c2["cap_pct"], 5.0)
+
+        c3 = imm.compute_daily_new_cap(cash_pct=60.0)
+        self.assertEqual(c3["cap_pct"], 20.0)
+
+        self.assertEqual(imm.calc_auction_ratio_pct(1.5, 15.0), 10.0)
+        self.assertIsNone(imm.calc_auction_ratio_pct(1.0, 0.0))
+
+        st: dict = {}
+        hits = [
+            {"source": "财联社", "time": "10:05", "text": "传英伟达砍单光模块", "impact": {"level": "BEARISH", "tag": "海外算力利空", "advice": "严禁抄底"}},
+            {"source": "财联社", "time": "10:06", "text": "传英伟达砍单光模块", "impact": {"level": "BEARISH", "tag": "海外算力利空", "advice": "严禁抄底"}},
+        ]
+        self.assertEqual(imm.record_major_news(st, hits), 1)
+        self.assertEqual(len(st["major_news_log"]), 1)
+
+    def test_v39_six_section_review_and_yesterday_backcheck(self) -> None:
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as td:
+            cdir = Path(td)
+            # First day: no previous snapshot
+            first_lines = sm.build_yesterday_review_block("2026-12-22", [], cache_dir=cdir)
+            self.assertIn("尚未归档", "\n".join(first_lines))
+
+            # Archive 2026-12-21 watchlist and evaluate on 2026-12-22
+            sm.save_daily_watchlist_snapshot(
+                "2026-12-21",
+                {"items": [{"tx_code": "sz300461", "name": "田中精机"}, {"tx_code": "sh603069", "name": "海汽集团"}]},
+                cache_dir=cdir,
+            )
+            summaries = [
+                {"secid": "0.300461", "name": "田中精机", "intraday_ret": -2.5, "above_vwap_pct": 12.0},
+                {"secid": "1.603069", "name": "海汽集团", "intraday_ret": 6.8, "above_vwap_pct": 92.0},
+            ]
+            ov = {
+                "indices": [{"name": "上证", "close": 3350.0, "pct": -1.24}, {"name": "创业板指", "close": 2200.0, "pct": -3.10}],
+                "turnover_wan_yi": 2.02,
+                "turnover_delta_yi": 3900.0,
+            }
+            news_log = [
+                {"source": "金十", "time": "14:10", "level": "BEARISH", "tag": "海外算力利空", "text": "传英伟达砍单", "advice": "防守减仓"}
+            ]
+            lines = sm.build_daily_narrative_section(
+                "2026-12-22",
+                summaries=summaries,
+                holding_sims=[("田中精机", {"action_tag": "今日新开(T+1锁定)", "bh_ret": -1.34, "signals": ["T+1锁定"]})],
+                hot_boards=[{"name": "免税概念", "pct": 4.2, "leaders": [{"name": "海汽集团", "pct": 10.0, "is_leader": True}]}],
+                wl_payload={"bull_env": False, "relay_friendly": False, "seal_rate": 53.3, "items": [{"name": "招商蛇口", "tier_label": "UZI低位倍量"}]},
+                day_snap={"total_assets": 331797.0, "position_pct": 40.35, "day_pnl": -21527.0},
+                chi_map={"sz300461": {"name": "田中精机"}},
+                market_overview=ov,
+                major_news_log=news_log,
+                cache_dir=cdir,
+            )
+            txt = "\n".join(lines)
+            for hdr in (
+                "[一、今日速览]",
+                "[二、我的持仓昨→今复盘]",
+                "[三、昨日建议回检]",
+                "[四、领涨板块龙头 + 池哥哥分化]",
+                "[五、明日操作总表]",
+                "[六、重大舆情汇总]",
+            ):
+                self.assertIn(hdr, txt)
+            self.assertIn("2.02 万亿", txt)
+            self.assertIn("放量约 3900 亿", txt)
+            self.assertIn("海汽集团(+6.80%)", txt)
+            self.assertIn("田中精机(-2.50%)", txt)
+            self.assertIn("传英伟达砍单", txt)
+
 
     def test_normalize_quote_vol_vwap_star_market_shares_to_lots(self) -> None:
         import intraday_minute_monitor as imm
         # 芯原股份 sh688521: 腾讯返回股数 1000000 股，成交额 8672 万元 -> 真实 VWAP=86.72，应自动转成 10000 手
         vol_hand, vwap, ok = imm.normalize_quote_vol_vwap(
-            vol_raw=1000000.0, amt_wan=8672.0, low_p=85.5, high_p=88.0, code="sh688521"
+            code="sh688521", raw_vol=1000000.0, amt_wan=8672.0, low_p=85.5, high_p=88.0
         )
         self.assertTrue(ok)
         self.assertAlmostEqual(vol_hand, 10000.0, places=2)
         self.assertAlmostEqual(vwap, 86.72, places=2)
         # 普通主板/创业板：腾讯返回手数 10000 手，成交额 5626 万元 -> 真实 VWAP=56.26
         vol_hand2, vwap2, ok2 = imm.normalize_quote_vol_vwap(
-            vol_raw=10000.0, amt_wan=5626.0, low_p=53.99, high_p=58.98, code="sz300461"
+            code="sz300461", raw_vol=10000.0, amt_wan=5626.0, low_p=53.99, high_p=58.98
         )
         self.assertTrue(ok2)
         self.assertAlmostEqual(vol_hand2, 10000.0, places=2)
@@ -247,7 +462,8 @@ class V36UnitTest(unittest.TestCase):
             "pct": -1.87, "vwap": 0.797, "vwap_valid": True, "vwap_dev": -1.41, "vol_hand": 50000.0,
         }
         pushed = []
-        with patch.object(imm, "live_event", return_value=("DIP", "深跌企稳")),              patch.object(imm, "push_wechat", side_effect=lambda *a, **kw: pushed.append(a) or True):
+        with patch.object(imm, "live_event", return_value=("DIP", "深跌企稳")), \
+             patch.object(imm, "push_wechat", side_effect=lambda *a, **kw: pushed.append(a) or True):
             imm.check_structure(
                 state, h, base, q, datetime(2026, 12, 22, 11, 23), True,
                 prev_td="2026-12-21", pos_pct=21.8, cash_pct=59.6,
@@ -256,9 +472,9 @@ class V36UnitTest(unittest.TestCase):
 
     def test_risk_stop_stepped_deduplication(self) -> None:
         import intraday_minute_monitor as imm
-        st = {"risk_stop_last_pct": {}}
+        st = {"last_risk_stop_pct": {}}
         self.assertTrue(imm.should_push_risk_stop(st, "sz300502", -5.14, step_pct=2.0))
-        st["risk_stop_last_pct"]["sz300502"] = -5.14
+        st["last_risk_stop_pct"]["sz300502"] = -5.14
         # -5.45 / -6.01 未再多跌 2% -> 不刷屏
         self.assertFalse(imm.should_push_risk_stop(st, "sz300502", -5.45, step_pct=2.0))
         self.assertFalse(imm.should_push_risk_stop(st, "sz300502", -6.01, step_pct=2.0))

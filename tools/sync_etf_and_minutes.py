@@ -49,6 +49,34 @@ MINUTE_TARGETS = [
     ("sh512100", "512100.SH", "中证1000ETF", True),
 ]
 
+
+def _tx_to_symbol(tx: str) -> str:
+    s = str(tx or "").strip().lower()
+    if s.startswith("sh") and len(s) == 8:
+        return f"{s[2:]}.SH"
+    if s.startswith("sz") and len(s) == 8:
+        return f"{s[2:]}.SZ"
+    return s.upper()
+
+
+def build_minute_targets(holdings: list[dict] | None = None) -> list[tuple[str, str, str, bool]]:
+    """合并基础分钟标的与 config.HOLDINGS 中的最新持仓（自动纳入新买标的如田中精机）。"""
+    out: list[tuple[str, str, str, bool]] = list(MINUTE_TARGETS)
+    seen = {t[0] for t in out}
+    if holdings is None:
+        try:
+            import config as _cfg
+            holdings = getattr(_cfg, "HOLDINGS", []) or []
+        except Exception:
+            holdings = []
+    for h in holdings:
+        tx = str(h.get("tx_code") or "").strip().lower()
+        if not tx or tx in seen:
+            continue
+        seen.add(tx)
+        out.append((tx, _tx_to_symbol(tx), str(h.get("name") or tx), tx.startswith(("sh5", "sz1"))))
+    return out
+
 VALID_60M_TIMES = {"10:30:00", "11:30:00", "14:00:00", "15:00:00"}
 VALID_15M_TIMES = {
     "09:45:00", "10:00:00", "10:15:00", "10:30:00",
@@ -218,8 +246,9 @@ def _get_minute_targets() -> list[tuple[str, str, str, bool]]:
 
 
 def sync_minute_bars(conn: sqlite3.Connection) -> None:
-    print("\n[2/2] 同步 7 只核心标的 60 分钟与 15 分钟 K 线（自动按日线后复权对齐）...", flush=True)
-    for tx, sym, name, is_etf in _get_minute_targets():
+    targets = build_minute_targets()
+    print(f"\n[2/2] 同步 {len(targets)} 只核心标的 60 分钟与 15 分钟 K 线（自动按日线后复权对齐）...", flush=True)
+    for tx, sym, name, is_etf in targets:
         hfq_map = _load_daily_hfq_close_map(conn, sym, is_etf)
         for scale in (60, 15):
             period = f"{scale}m"

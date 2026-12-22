@@ -462,34 +462,396 @@ def fetch_today_zt_codes(
     return [(c, n) for _, _, c, n in rows[:max_count]]
 
 
-def fetch_hot_sector_leader_codes(
-    top_boards: int = 3,
+def fetch_hot_sector_board_details(
+    top_boards: int = 5,
     per_board: int = 3,
     min_amt_yi: float = 3.0,
-) -> list[tuple[str, str]]:
-    """拉取当日涨幅前 3 强板块的活跃领涨龙（每板块最多 3 只，成交额 >= 3 亿，非 ST）。"""
+) -> list[dict[str, Any]]:
+    """拉取当日领涨板块 Top N 及其选出的活跃龙头（每板块最多 3 只，成交额 >= 3 亿，非 ST）。"""
     try:
         from sector_radar import fetch_board_constituents, fetch_top_sectors
-        boards = fetch_top_sectors(pz=25)
+        boards = fetch_top_sectors(pz=30)
     except Exception:
         return []
-    picked_boards = [b for b in boards if b.get("pct", 0.0) >= 1.5][:top_boards] or boards[:top_boards]
-    out: list[tuple[str, str]] = []
+    picked_boards = [b for b in boards if float(b.get("pct", 0.0)) >= 1.5][:top_boards] or boards[:top_boards]
+    details: list[dict[str, Any]] = []
     for b in picked_boards:
         try:
             cons = fetch_board_constituents(b["code"], pz=25)
         except Exception:
-            continue
-        added = 0
+            cons = []
+        leaders: list[dict[str, Any]] = []
         for s in cons:
-            if float(s.get("amt_yi") or 0.0) < min_amt_yi:
+            nm = str(s.get("name") or s.get("code") or "")
+            if "ST" in nm.upper() or float(s.get("amt_yi") or 0.0) < min_amt_yi:
                 continue
-            out.append((s["code"], s.get("name") or s["code"]))
-            added += 1
-            if added >= per_board:
+            leaders.append({
+                "code": str(s["code"]),
+                "name": nm,
+                "pct": float(s.get("pct") or 0.0),
+                "amt_yi": float(s.get("amt_yi") or 0.0),
+                "is_leader": len(leaders) == 0,
+            })
+            if len(leaders) >= per_board:
                 break
+        details.append({
+            "code": str(b.get("code") or ""),
+            "name": str(b.get("name") or ""),
+            "type": str(b.get("type") or "板块"),
+            "pct": float(b.get("pct") or 0.0),
+            "amt_yi": float(b.get("amt_yi") or 0.0),
+            "leaders": leaders,
+        })
         time.sleep(0.25)
+    return details
+
+
+def fetch_hot_sector_leader_codes(
+    top_boards: int = 5,
+    per_board: int = 3,
+    min_amt_yi: float = 3.0,
+) -> list[tuple[str, str]]:
+    """拉取当日涨幅前 N 强板块的活跃领涨龙（每板块最多 3 只，成交额 >= 3 亿，非 ST）。"""
+    details = fetch_hot_sector_board_details(top_boards=top_boards, per_board=per_board, min_amt_yi=min_amt_yi)
+    out: list[tuple[str, str]] = []
+    for b in details:
+        for ld in b.get("leaders") or []:
+            out.append((ld["code"], ld["name"]))
     return out
+
+
+INDEX_OVERVIEW_SPECS = (
+    ("1.000001", "上证"),
+    ("0.399001", "深成指"),
+    ("0.399006", "创业板指"),
+    ("1.000688", "科创50"),
+)
+
+
+def fetch_market_overview(today: str) -> dict[str, Any]:
+    """拉取四大指数当日涨跌与两市总成交额（含较昨日增减量），网络异常时安全降级。"""
+    out: dict[str, Any] = {
+        "indices": [],
+        "turnover_wan_yi": None,
+        "turnover_delta_yi": None,
+    }
+    sh_amt = sz_amt = sh_prev = sz_prev = 0.0
+    for secid, name in INDEX_OVERVIEW_SPECS:
+        url = (
+            "https://push2his.eastmoney.com/api/qt/stock/kline/get"
+            f"?secid={secid}&fields1=f1,f2,f3,f4,f5,f6"
+            "&fields2=f51,f52,f53,f54,f55,f56,f57,f58,f59"
+            "&klt=101&fqt=0&end=20500101&lmt=2"
+        )
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": UA})
+            with urllib.request.urlopen(req, timeout=8, context=SSL_CTX) as resp:
+                payload = json.loads(resp.read().decode("utf-8", "ignore"))
+            klines = ((payload.get("data") or {}).get("klines")) or []
+            if not klines:
+                continue
+            parts = klines[-1].split(",")
+            close_p = float(parts[2])
+            amt = float(parts[6])
+            pct = float(parts[8]) if len(parts) > 8 else 0.0
+            out["indices"].append({"name": name, "close": close_p, "pct": pct, "amt_yi": amt / 1e8})
+            prev_amt = float(klines[-2].split(",")[6]) if len(klines) >= 2 else 0.0
+            if secid == "1.000001":
+                sh_amt, sh_prev = amt, prev_amt
+            elif secid == "0.399001":
+                sz_amt, sz_prev = amt, prev_amt
+        except Exception:
+            continue
+    if sh_amt > 0 and sz_amt > 0:
+        tot_yi = (sh_amt + sz_amt) / 1e8
+        out["turnover_wan_yi"] = round(tot_yi / 10000.0, 2)
+        if sh_prev > 0 and sz_prev > 0:
+            out["turnover_delta_yi"] = round(tot_yi - (sh_prev + sz_prev) / 1e8, 0)
+    return out
+
+
+def save_daily_watchlist_snapshot(
+    today: str,
+    wl_payload: dict[str, Any] | None,
+    cache_dir: Path | None = None,
+) -> Path | None:
+    """将当日观察池落盘到 minute_cache/watchlist_{today}.json，供次日[三、昨日建议回检]自动复核。"""
+    if not today or not isinstance(wl_payload, dict):
+        return None
+    cdir = cache_dir or (BASE_DIR / "minute_cache")
+    try:
+        cdir.mkdir(parents=True, exist_ok=True)
+        p = cdir / f"watchlist_{today}.json"
+        snap = {
+            "date": today,
+            "bull_env": bool(wl_payload.get("bull_env", False)),
+            "relay_friendly": bool(wl_payload.get("relay_friendly", False)),
+            "items": wl_payload.get("items") or [],
+        }
+        p.write_text(json.dumps(snap, ensure_ascii=False, indent=2), encoding="utf-8")
+        return p
+    except Exception:
+        return None
+
+
+def load_day_major_news(today: str, base_dir: Path | None = None) -> list[dict[str, Any]]:
+    """读取当日 intraday_state_{today}.json 沉淀的重大利空/利好快讯日志。"""
+    bdir = base_dir or BASE_DIR
+    p = bdir / f"intraday_state_{today}.json"
+    if not p.exists():
+        return []
+    try:
+        data = json.loads(p.read_text(encoding="utf-8")) or {}
+        log = data.get("major_news_log") or []
+        return [x for x in log if isinstance(x, dict)]
+    except Exception:
+        return []
+
+
+def _lookup_today_ret_from_db(tx_code: str, today: str, db_path: Path | None = None) -> float | None:
+    """从本地 ashare_20y.db 查询标的当日涨跌幅(%)，用于昨日建议回检补齐不在核心池内的标的。"""
+    dbp = db_path or (BASE_DIR / "ashare_20y.db")
+    if not tx_code or len(tx_code) < 8 or not dbp.exists():
+        return None
+    sym = f"{tx_code[2:]}.{tx_code[:2].upper()}"
+    try:
+        with closing(sqlite3.connect(str(dbp), timeout=5)) as conn:
+            rows = conn.execute(
+                "SELECT trade_date, close FROM daily_bars WHERE symbol=? AND trade_date<=? ORDER BY trade_date DESC LIMIT 2",
+                (sym, today),
+            ).fetchall()
+        if len(rows) == 2 and str(rows[0][0]) == today and float(rows[1][1]) > 0:
+            return round((float(rows[0][1]) - float(rows[1][1])) / float(rows[1][1]) * 100.0, 2)
+    except Exception:
+        pass
+    return None
+
+
+def build_yesterday_review_block(
+    today: str,
+    summaries: list[dict[str, Any]],
+    *,
+    cache_dir: Path | None = None,
+    db_path: Path | None = None,
+) -> list[str]:
+    """对比上一个交易日落盘的 watchlist_{prev_date}.json 与今日实际涨跌，输出判对/判错回检。"""
+    cdir = cache_dir or (BASE_DIR / "minute_cache")
+    prev_files = sorted(
+        [p for p in cdir.glob("watchlist_*.json") if p.stem.replace("watchlist_", "") < today],
+        key=lambda p: p.stem,
+    ) if cdir.exists() else []
+    if not prev_files:
+        return [
+            f"- 昨日观察池快照尚未归档（今日已自动保存 `minute_cache/watchlist_{today}.json`，明日起自动开启昨日建议回检与判对/判错归因）。"
+        ]
+    prev_path = prev_files[-1]
+    prev_date = prev_path.stem.replace("watchlist_", "")
+    try:
+        prev_data = json.loads(prev_path.read_text(encoding="utf-8")) or {}
+    except Exception:
+        return [f"- 昨日观察池快照 `{prev_path.name}` 读取失败，跳过回检。"]
+    prev_items = prev_data.get("items") or []
+    if not prev_items:
+        return [f"- 上一交易日（{prev_date}）观察池为空仓观望（0只候选），严守空仓纪律。"]
+
+    ret_map: dict[str, float] = {}
+    for s in summaries:
+        tx = secid_to_tx(str(s.get("secid", "")))
+        if tx:
+            ret_map[tx] = float(s.get("intraday_ret", 0.0))
+
+    right_hits: list[str] = []
+    wrong_hits: list[str] = []
+    neutral_hits: list[str] = []
+    red_cnt = green_cnt = 0
+    for it in prev_items:
+        tx = str(it.get("tx_code", "")).lower()
+        name = str(it.get("name", tx))
+        ret = ret_map.get(tx)
+        if ret is None:
+            ret = _lookup_today_ret_from_db(tx, today, db_path=db_path)
+        if ret is None:
+            neutral_hits.append(f"{name}(今日数据待补)")
+            continue
+        if ret >= 0:
+            red_cnt += 1
+        else:
+            green_cnt += 1
+        item_s = f"{name}({ret:+.2f}%)"
+        if ret >= 2.0:
+            right_hits.append(item_s)
+        elif ret <= -2.0:
+            wrong_hits.append(item_s)
+        else:
+            neutral_hits.append(item_s)
+
+    total_eval = red_cnt + green_cnt
+    out = [
+        f"- 回检基准：`{prev_date}` 观察池共 **{len(prev_items)}** 只（已核验 {total_eval} 只：{red_cnt} 红 / {green_cnt} 绿）。",
+        f"- **判对（命中强势 ≥+2%）**：{'、'.join(right_hits) if right_hits else '无'}。",
+        f"- **判错/待校准（走弱 ≤-2%）**：{'、'.join(wrong_hits) if wrong_hits else '无'}" + ("（弱市/分歧下应进一步收紧竞价门槛或降仓）" if wrong_hits else "") + "。",
+    ]
+    if neutral_hits:
+        out.append(f"- **中性/震荡**：{'、'.join(neutral_hits)}。")
+    return out
+
+
+def build_daily_narrative_section(
+    today: str,
+    summaries: list[dict[str, Any]],
+    holding_sims: list[tuple[str, dict[str, Any]]],
+    hot_boards: list[dict[str, Any]],
+    wl_payload: dict[str, Any] | None = None,
+    day_snap: dict[str, Any] | None = None,
+    chi_map: dict[str, dict[str, Any]] | None = None,
+    market_overview: dict[str, Any] | None = None,
+    major_news_log: list[dict[str, Any]] | None = None,
+    cache_dir: Path | None = None,
+    db_path: Path | None = None,
+) -> list[str]:
+    """V3.9 六段式当日综合复盘（速览 · 持仓 · 昨日回检 · 板块与池哥哥 · 明日操作总表 · 重大舆情）。"""
+    wl = wl_payload or {}
+    ov = market_overview or {}
+    news_log = major_news_log if major_news_log is not None else load_day_major_news(today)
+    lines: list[str] = [
+        f"## 当日综合复盘（{today}｜V3.9 六段式实战版）",
+        "",
+        "### [一、今日速览]",
+    ]
+
+    idx_list = ov.get("indices") or []
+    if idx_list:
+        idx_txt = " / ".join(f"{x['name']} {float(x['pct']):+.2f}%" for x in idx_list)
+        vol_txt = ""
+        if ov.get("turnover_wan_yi") is not None:
+            vol_txt = f"；两市成交 **{float(ov['turnover_wan_yi']):.2f} 万亿**"
+            if ov.get("turnover_delta_yi") is not None:
+                d_yi = float(ov["turnover_delta_yi"])
+                vol_txt += f"（较昨日{'放量' if d_yi >= 0 else '缩量'}约 {abs(d_yi):.0f} 亿）"
+        lines.append(f"- **指数与量能**：{idx_txt}{vol_txt}。")
+
+    bull_lbl = "多头环境" if wl.get("bull_env") else "防守/震荡环境"
+    relay_lbl = "接力友好" if wl.get("relay_friendly") else "接力偏弱（防高位分歧）"
+    seal_rate = wl.get("seal_rate")
+    seal_txt = f"，封板率 **{float(seal_rate):.1f}%**" if seal_rate is not None else ""
+    broad_states = []
+    broad_broken_cnt = 0
+    tmap = wl.get("holding_trend_map") or {}
+    for bc, bname in (("sh588000", "科创50"), ("sz159952", "创业板"), ("sh512100", "中证1000"), ("sh510300", "沪深300")):
+        st = (tmap.get(bc) or {}).get("state")
+        if st:
+            broad_states.append(f"{bname}：`{st}`")
+            if "空仓" in st or "结束" in st:
+                broad_broken_cnt += 1
+    broad_txt = "｜".join(broad_states) if broad_states else "宽基状态待同步"
+    lines.append(f"- **市场定性与结构**：当前定调 **{bull_lbl}**，短线 **{relay_lbl}**{seal_txt}。宽基 MA55：{broad_txt}。")
+
+    lines.extend(["", "### [二、我的持仓昨→今复盘]"])
+    acct_bits = []
+    pos_p = None
+    if isinstance(day_snap, dict):
+        if day_snap.get("total_assets") is not None:
+            acct_bits.append(f"总资产 **{float(day_snap['total_assets']):,.0f}**")
+        if day_snap.get("position_pct") is not None:
+            pos_p = float(day_snap["position_pct"])
+            acct_bits.append(f"收盘仓位 **{pos_p:.1f}%**（现金约 **{100.0 - pos_p:.1f}%**）")
+        if day_snap.get("day_pnl") is not None:
+            acct_bits.append(f"当日盈亏 **{float(day_snap['day_pnl']):+,.0f} 元**")
+    if acct_bits:
+        lines.append(f"- **账户总览**：{'｜'.join(acct_bits)}。")
+    if holding_sims:
+        for h_name, sim in holding_sims:
+            act = sim.get("action_tag", "持仓")
+            sig_txt = "；".join((sim.get("signals") or [])[:2]) or "无触发"
+            lines.append(f"- **{h_name}**（{act}）：日内 {sim['bh_ret']:+.2f}%｜T+1回测信号：{sig_txt}")
+    elif not acct_bits:
+        lines.append("- 暂无持仓变动记录。")
+
+    lines.extend(["", "### [三、昨日建议回检]"])
+    lines.extend(build_yesterday_review_block(today, summaries, cache_dir=cache_dir, db_path=db_path))
+
+    lines.extend(["", "### [四、领涨板块龙头 + 池哥哥分化]"])
+    if hot_boards:
+        b_parts = []
+        for b in hot_boards[:5]:
+            lds = b.get("leaders") or []
+            ld_txt = "、".join(
+                f"{'★' if ld.get('is_leader') else ''}{ld['name']}({ld['pct']:+.1f}%)"
+                for ld in lds[:3]
+            ) or "无达标放量龙头"
+            b_parts.append(f"**{b['name']}**({b['pct']:+.2f}%：{ld_txt})")
+        lines.append(f"- **领涨板块与龙头**：{'；'.join(b_parts)}。")
+    elif summaries:
+        top_strong = [s for s in summaries if float(s.get("above_vwap_pct", 0)) >= 80.0 and float(s.get("intraday_ret", 0)) > 0][:5]
+        if top_strong:
+            strong_txt = "、".join(f"{s['name']}({s['intraday_ret']:+.2f}%/均价上{s['above_vwap_pct']:.0f}%)" for s in top_strong)
+            lines.append(f"- **核心池强势前排**：{strong_txt}。")
+
+    chi_strong, chi_weak = [], []
+    if chi_map and summaries:
+        for s in summaries:
+            mkt, raw = s["secid"].split(".", 1)
+            tx = ("sh" if mkt == "1" else "sz") + raw
+            if tx in chi_map:
+                if float(s.get("above_vwap_pct", 0)) >= 80.0:
+                    chi_strong.append(f"{s['name']}({s['intraday_ret']:+.2f}%/均价上{s['above_vwap_pct']:.0f}%)")
+                elif float(s.get("intraday_ret", 0)) <= -2.0:
+                    chi_weak.append(f"{s['name']}({s['intraday_ret']:+.2f}%)")
+        if chi_strong or chi_weak:
+            lines.append(
+                f"- **【池哥哥同观点】分时分化**：强承接(均价上≥80%)：{'、'.join(chi_strong) if chi_strong else '无'}；"
+                f"弱势承压(≤-2%)：{'、'.join(chi_weak) if chi_weak else '无'}。"
+            )
+
+    lines.extend(["", "### [五、明日操作总表]"])
+    has_major_bear = any(x.get("level") == "BEARISH" for x in news_log)
+    cash_avail = (100.0 - pos_p) if pos_p is not None else 50.0
+    if broad_broken_cnt >= 2 or (not wl.get("bull_env") and has_major_bear):
+        cap_lbl = "0成 ~ ≤5%（防守控仓，优先持仓反T减仓，禁盲目追高）"
+    elif not wl.get("bull_env") or not wl.get("relay_friendly"):
+        cap_lbl = f"≤{min(10.0, max(0.0, cash_avail)):.0f}%（谨慎轻仓，仅做前排承接）"
+    else:
+        cap_lbl = f"≤{min(20.0, max(0.0, cash_avail)):.0f}%（多头分批，严守回踩买点）"
+    lines.append(f"- **明日新开仓上限**：**{cap_lbl}**")
+
+    if holding_sims:
+        h_plan = "；".join(
+            f"{nm}({sim.get('action_tag', '持仓')}｜破10日低/风控线禁低吸，高开反T)"
+            for nm, sim in holding_sims
+            if "清仓" not in str(sim.get("action_tag", ""))
+        )
+        if h_plan:
+            lines.append(f"- **现有持仓防守位**：{h_plan}。")
+
+    wl_items = wl.get("items") or []
+    if wl_items:
+        buy_rows = "；".join(
+            f"{w.get('name')}({w.get('tier_label') or w.get('tag')}｜{w.get('suggested_pos', '首仓≤10%')}｜竞价承接+均价上确认)"
+            for w in wl_items[:2]
+        )
+        lines.append(f"- **可买观察（≤2只）**：{buy_rows}。")
+    else:
+        lines.append("- **可买观察（≤2只）**：空仓观望（0只新开候选，守住现金主动权）。")
+
+    anchors = []
+    for b in hot_boards[:3]:
+        for ld in (b.get("leaders") or [])[:1]:
+            anchors.append(f"★{ld['name']}({b['name']})")
+    anchors.extend(chi_strong[:2])
+    lines.append(f"- **只盯不买（情绪锚）**：{'、'.join(anchors) if anchors else '暂无明显强承接情绪锚'}。")
+    lines.append("- **明确放弃**：一字买不进、竞价无量低开破位、以及高位接力分歧放量杀跌标的，一律放弃不追高。")
+
+    lines.extend(["", "### [六、重大舆情汇总]"])
+    if news_log:
+        for item in news_log[-8:]:
+            lvl = item.get("level", "")
+            icon = "🔴" if lvl == "BEARISH" else ("🟢" if lvl == "BULLISH" else "⚪")
+            tag = item.get("tag") or lvl
+            adv = f" → {item['advice']}" if item.get("advice") else ""
+            lines.append(f"- {icon} `{item.get('source', '快讯')} {item.get('time', '')}` **{tag}**：{item.get('text', '')}{adv}")
+    else:
+        lines.append("- 今日盘前/盘中暂未记录到重大利空或利好快讯（盘中 1 分钟轮询命中后自动沉淀至此）。")
+    return lines
 
 
 def collect_target_codes(
@@ -518,6 +880,17 @@ def collect_target_codes(
         for h in getattr(cfg, "HOLDINGS", []) or []:
             if add(h.get("tx_code", ""), h.get("name", h.get("tx_code", ""))):
                 c_hold += 1
+    try:
+        from position_history import get_prev_snapshot, get_day_snapshot
+        _today_d = datetime.now(BJ_TZ).strftime("%Y-%m-%d")
+        _, _prev_s = get_prev_snapshot(_today_d)
+        _cur_s = get_day_snapshot(_today_d)
+        for _snap in (_prev_s, _cur_s):
+            for _tx, _pinfo in ((_snap or {}).get("positions") or {}).items():
+                if add(_tx, (_pinfo or {}).get("name", _tx)):
+                    c_hold += 1
+    except Exception:
+        pass
         wl_path = getattr(cfg, "WATCHLIST_PATH", "")
         if wl_path and os.path.exists(wl_path):
             try:
@@ -608,12 +981,68 @@ def run_daily_minute_review(
             flush=True,
         )
 
+    sector_cache_path = cache_dir / f"sectors_{today}.json"
+    hot_boards: list[dict[str, Any]] = []
+    if sector_cache_path.exists() and not force_refresh:
+        try:
+            hot_boards = json.loads(sector_cache_path.read_text(encoding="utf-8")) or []
+        except Exception:
+            hot_boards = []
+    if not hot_boards and not full_market and (cached_df is None or force_refresh):
+        hot_boards = fetch_hot_sector_board_details(top_boards=5, per_board=3)
+        if hot_boards:
+            try:
+                sector_cache_path.write_text(json.dumps(hot_boards, ensure_ascii=False, indent=2), encoding="utf-8")
+            except Exception:
+                pass
+            if cached_df is None:
+                _t_seen_sec = {sid for sid, _ in targets}
+                for _b in hot_boards:
+                    for _ld in _b.get("leaders") or []:
+                        _sid = to_em_secid(_ld["code"])
+                        if _sid not in _t_seen_sec:
+                            targets.append((_sid, _ld["name"]))
+                            _t_seen_sec.add(_sid)
+
     holdings_list = list(getattr(cfg, "HOLDINGS", []) or []) if cfg else []
-    holdings_by_sid = {to_em_secid(h["tx_code"]): h for h in holdings_list}
     pos_weights_map = (getattr(cfg, "POSITION_WEIGHTS", None) or {}) if cfg else {}
     pos_shares_map = (getattr(cfg, "POSITION_SHARES", None) or {}) if cfg else {}
-    if holdings_list and not pos_shares_map:
+    prev_snap_date: str | None = None
+    try:
+        from position_history import build_review_positions
+        prev_snap_date, review_positions = build_review_positions(
+            today, holdings_list, pos_shares_map, pos_weights_map
+        )
+    except Exception:
+        review_positions = [
+            {
+                "tx_code": h["tx_code"],
+                "name": h.get("name", h["tx_code"]),
+                "start_shares": int(pos_shares_map.get(h["tx_code"]) or h.get("shares") or 0),
+                "end_shares": int(pos_shares_map.get(h["tx_code"]) or h.get("shares") or 0),
+                "delta_shares": 0,
+                "weight_pct": float(pos_weights_map.get(h["tx_code"], 10.0)),
+                "cost": None,
+                "stop_pct": float(h.get("stop_pct", -5.0)),
+                "rev_t_vwap": float(h.get("rev_t_vwap", 2.0)),
+                "pos_t_vwap": float(h.get("pos_t_vwap", -2.0)),
+                "t1_locked": False,
+                "cleared_today": False,
+                "action_tag": "持仓",
+            }
+            for h in holdings_list
+        ]
+    holdings_by_sid = {to_em_secid(p["tx_code"]): p for p in review_positions}
+    if review_positions and not pos_shares_map and prev_snap_date is None:
         print("[分钟复盘] 提示：config.py 尚未配置 POSITION_SHARES，持仓回测暂按百分比估算。", flush=True)
+    # 若当日命中缓存但缺少昨日清仓标的，仍保留缓存并按已有标的复盘；无缓存时确保昨日底仓全覆盖
+    if cached_df is None:
+        _t_seen = {sid for sid, _ in targets}
+        for p in review_positions:
+            _sid = to_em_secid(p["tx_code"])
+            if _sid not in _t_seen:
+                targets.insert(0, (_sid, p["name"]))
+                _t_seen.add(_sid)
 
     # 读取严格 before_date=today 的盘前趋势基线；历史缓存回放时不拉今日实时行情，避免污染昨收
     baselines_by_sid: dict[str, dict[str, Any]] = {}
@@ -622,12 +1051,12 @@ def run_daily_minute_review(
         from intraday_minute_monitor import load_intraday_trend_baselines, fetch_a_quotes
 
         raw_bl = load_intraday_trend_baselines(before_date=today) or {}
-        quotes = {} if is_hist_replay else (fetch_a_quotes([h["tx_code"] for h in holdings_list]) if holdings_list else {})
+        quotes = {} if is_hist_replay else (fetch_a_quotes([h["tx_code"] for h in review_positions]) if review_positions else {})
         db_p = getattr(cfg, "DB_PATH", "") if cfg else ""
         raw_pc_map: dict[str, float] = {}
         if db_p and os.path.exists(db_p):
             with closing(sqlite3.connect(db_p)) as _conn:
-                for h in holdings_list:
+                for h in review_positions:
                     tx = h["tx_code"]
                     sym = tx[2:] + (".SH" if tx.startswith("sh") else ".SZ")
                     row = _conn.execute(
@@ -636,7 +1065,7 @@ def run_daily_minute_review(
                     ).fetchone()
                     if row and row[0]:
                         raw_pc_map[tx] = float(row[0])
-        for h in holdings_list:
+        for h in review_positions:
             tx = h["tx_code"]
             sid = to_em_secid(tx)
             b = dict(raw_bl.get(tx) or {})
@@ -691,23 +1120,35 @@ def run_daily_minute_review(
                     b_info = baselines_by_sid.get(sid, {})
                     pc = float(b_info.get("prev_close") or res["open"])
                     tx = h_cfg["tx_code"]
-                    sh_cnt = int(pos_shares_map.get(tx) or h_cfg.get("shares") or 0)
-                    sim = simulate_holding_v36(
-                        df_1m,
-                        prev_close=pc,
-                        ma55_60m=float(b_info.get("ma55_60m") or 0.0),
-                        ma55_d=float(b_info.get("ma55_d") or 0.0),
-                        hi10=float(b_info.get("hi10") or 0.0),
-                        is_etf=tx.startswith(("sh5", "sz1")),
-                        allow_pos_t=bool(b_info.get("allow_pos_t", False)),
-                        rebound=bool(b_info.get("rebound", False)),
-                        stop_pct=float(h_cfg.get("stop_pct", -5.0)),
-                        rev_t_vwap=float(h_cfg.get("rev_t_vwap", 2.0)),
-                        pos_t_vwap=float(h_cfg.get("pos_t_vwap", -2.0)),
-                        weight_pct=float(pos_weights_map.get(tx, 10.0)),
-                        tx_code=tx,
-                        total_shares=sh_cnt,
-                    )
+                    if h_cfg.get("t1_locked"):
+                        bh_ret = (res["close"] / pc - 1.0) * 100.0 if pc > 0 else res["intraday_ret"]
+                        cost_val = h_cfg.get("cost")
+                        cost_note = f"｜建仓成本 {float(cost_val):.3f} vs 收盘 {res['close']:.3f}" if cost_val else ""
+                        sim = {
+                            "bh_ret": bh_ret,
+                            "t_alpha_acct": 0.0,
+                            "signals": [f"当日新开仓（T+1锁定，不可卖出/禁做T与止损）{cost_note}"],
+                            "action_tag": h_cfg.get("action_tag", "今日新开(T+1锁定)"),
+                        }
+                    else:
+                        sh_cnt = int(h_cfg.get("start_shares") or 0)
+                        sim = simulate_holding_v36(
+                            df_1m,
+                            prev_close=pc,
+                            ma55_60m=float(b_info.get("ma55_60m") or 0.0),
+                            ma55_d=float(b_info.get("ma55_d") or 0.0),
+                            hi10=float(b_info.get("hi10") or 0.0),
+                            is_etf=tx.startswith(("sh5", "sz1")),
+                            allow_pos_t=bool(b_info.get("allow_pos_t", False)),
+                            rebound=bool(b_info.get("rebound", False)),
+                            stop_pct=float(h_cfg.get("stop_pct", -5.0)),
+                            rev_t_vwap=float(h_cfg.get("rev_t_vwap", 2.0)),
+                            pos_t_vwap=float(h_cfg.get("pos_t_vwap", -2.0)),
+                            weight_pct=float(h_cfg.get("weight_pct", 10.0)),
+                            tx_code=tx,
+                            total_shares=sh_cnt,
+                        )
+                        sim["action_tag"] = h_cfg.get("action_tag", "持仓")
                     res["v36_sim"] = sim
                     holding_sims.append((res["name"], sim))
                 summaries.append(res)
@@ -734,6 +1175,24 @@ def run_daily_minute_review(
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
     summaries.sort(key=lambda x: x["intraday_ret"], reverse=True)
+    wl_payload: dict[str, Any] = {}
+    try:
+        wl_p = getattr(cfg, "WATCHLIST_PATH", "") if cfg else ""
+        if wl_p and os.path.exists(wl_p):
+            wl_payload = json.loads(Path(wl_p).read_text(encoding="utf-8")) or {}
+    except Exception:
+        wl_payload = {}
+    day_snap = None
+    try:
+        from position_history import get_day_snapshot
+        day_snap = get_day_snapshot(today)
+    except Exception:
+        day_snap = None
+    chi_map = get_chi_map()
+    market_overview = fetch_market_overview(today)
+    major_news_log = load_day_major_news(today)
+    save_daily_watchlist_snapshot(today, wl_payload)
+
     report_path = BASE_DIR / f"daily_minute_review_{today}.md"
     cache_rel = cache_path.relative_to(BASE_DIR).as_posix()
     cache_note = f"已保留本地缓存 `{cache_rel}`（复跑零网络复用）" if keep_raw else "已按 --cleanup 参数清理"
@@ -742,9 +1201,41 @@ def run_daily_minute_review(
         f"- 成功分析：**{len(summaries)}** 只｜失败跳过：{failed} 只",
         f"- 原始分钟数据：{cache_note}",
         "",
+    ]
+    lines.extend(
+        build_daily_narrative_section(
+            today,
+            summaries,
+            holding_sims,
+            hot_boards,
+            wl_payload=wl_payload,
+            day_snap=day_snap,
+            chi_map=chi_map,
+            market_overview=market_overview,
+            major_news_log=major_news_log,
+        )
+    )
+    if hot_boards:
+        lines.extend([
+            "",
+            "## 当日领涨板块与选出龙头",
+            "",
+            "| 板块 | 类型 | 板块涨跌 | 成交额(亿) | 选出龙头与活跃前排（★主龙头） |",
+            "| :--- | :--- | ---: | ---: | :--- |",
+        ])
+        for b in hot_boards:
+            ld_txt = "；".join(
+                f"{'★' if ld.get('is_leader') else ''}{ld['name']}({ld['pct']:+.2f}%/{ld['amt_yi']:.1f}亿)"
+                for ld in (b.get("leaders") or [])
+            ) or "无达标放量标的"
+            lines.append(f"| {b['name']} | {b['type']} | {b['pct']:+.2f}% | {b['amt_yi']:.1f} | {ld_txt} |")
+    lines.extend([
+        "",
+        "## 核心池全量分时明细",
+        "",
         "| 标的 | 开 / 高(@时点) / 低(@时点) / 收 | 日内涨跌 | 均价上方占比 | 均价偏离区间 | 5m最大脉冲 | 成交额(亿) |",
         "| :--- | :--- | ---: | ---: | :--- | ---: | ---: |",
-    ]
+    ])
     for s in summaries[:40]:
         lines.append(
             f"| {s['name']} | {s['open']:.3f} / {s['high']:.3f}({s['high_time']}) / {s['low']:.3f}({s['low_time']}) / {s['close']:.3f} "
@@ -753,17 +1244,18 @@ def run_daily_minute_review(
         )
     if holding_sims:
         total_alpha = sum(s["t_alpha_acct"] for _, s in holding_sims)
-        lot_tag = "已按实盘手数校验" if pos_shares_map else "按百分比估算"
+        lot_tag = f"对比昨日({prev_snap_date})底仓·T+1手数校验" if prev_snap_date else ("已按实盘手数校验" if pos_shares_map else "按百分比估算")
         lines.extend([
             "",
-            f"## 持仓 V3.6 盘中分钟级策略回测（{lot_tag}｜模拟做 T 合计账户增厚：{total_alpha:+.3f}%）",
+            f"## 持仓 V3.8 盘中分钟级策略回测（{lot_tag}｜模拟做 T 合计账户增厚：{total_alpha:+.3f}%）",
             "",
-            "| 持仓 | 不动收益 | 模拟做T账户贡献 | 触发信号流水 |",
-            "| :--- | ---: | ---: | :--- |",
+            "| 持仓 | 持仓变化(昨→今) | 不动收益 | 模拟做T账户贡献 | 触发信号流水 |",
+            "| :--- | :--- | ---: | ---: | :--- |",
         ])
         for h_name, sim in holding_sims:
             sig_txt = "；".join(sim["signals"]) if sim["signals"] else "全天静默"
-            lines.append(f"| {h_name} | {sim['bh_ret']:+.2f}% | {sim['t_alpha_acct']:+.3f}% | {sig_txt} |")
+            act_txt = sim.get("action_tag", "持仓")
+            lines.append(f"| {h_name} | {act_txt} | {sim['bh_ret']:+.2f}% | {sim['t_alpha_acct']:+.3f}% | {sig_txt} |")
     chi_map = get_chi_map()
     if chi_map:
         chi_rows = []

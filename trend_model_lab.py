@@ -53,6 +53,37 @@ def to_tx_code(sym: str) -> str:
     return exch.lower() + code
 
 
+def _tx_to_sym(tx: str) -> str:
+    s = str(tx or "").strip().lower()
+    if s.startswith("sh") and len(s) == 8:
+        return f"{s[2:]}.SH"
+    if s.startswith("sz") and len(s) == 8:
+        return f"{s[2:]}.SZ"
+    return s.upper()
+
+
+def get_targets(holdings: list[dict] | None = None) -> list[tuple[str, str, bool]]:
+    """动态合并固定核心池与 config.HOLDINGS 中的最新持仓（自动纳入新开仓标的如田中精机）。"""
+    out: list[tuple[str, str, bool]] = list(TARGETS)
+    seen = {t[0] for t in out}
+    if holdings is None:
+        try:
+            import config as _cfg
+            holdings = getattr(_cfg, "HOLDINGS", []) or []
+        except Exception:
+            holdings = []
+    for h in holdings:
+        tx = str(h.get("tx_code") or "").strip().lower()
+        if not tx:
+            continue
+        sym = _tx_to_sym(tx)
+        if sym in seen:
+            continue
+        seen.add(sym)
+        out.append((sym, str(h.get("name") or sym), tx.startswith(("sh5", "sz1"))))
+    return out
+
+
 def load_daily(conn: sqlite3.Connection, sym: str, is_etf: bool, before_date: str | None = None) -> pd.DataFrame:
     table = "etf_daily_bars" if is_etf else "daily_bars"
     try:
@@ -245,7 +276,7 @@ def classify_four_states(d_ok: bool, m60_ok: bool, m15_ok: bool) -> str:
 def get_core_trend_snapshot(conn: sqlite3.Connection, include_tails: bool = False, before_date: str | None = None) -> list[dict]:
     """供盘后选股与盘中监控统一调用的核心标的 MA55 多周期快照（before_date 严格排除当日及之后数据，杜绝未来函数）。"""
     out: list[dict] = []
-    for sym, name, is_etf in TARGETS:
+    for sym, name, is_etf in get_targets():
         df_d = load_daily(conn, sym, is_etf, before_date=before_date)
         df_60 = load_minutes(conn, sym, "60m", before_date=before_date)
         df_15 = load_minutes(conn, sym, "15m", before_date=before_date)
@@ -309,7 +340,7 @@ def get_core_trend_snapshot(conn: sqlite3.Connection, include_tails: bool = Fals
 
 def run_backtest(conn: sqlite3.Connection) -> None:
     print("=== 四套锁定对照模型历史验证（单边 0.15% / 双边 0.30% 成本）===\n", flush=True)
-    for sym, name, is_etf in TARGETS:
+    for sym, name, is_etf in get_targets():
         df_d = load_daily(conn, sym, is_etf)
         df_60 = load_minutes(conn, sym, "60m")
         df_15 = load_minutes(conn, sym, "15m")

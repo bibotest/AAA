@@ -38,9 +38,62 @@ NATIONAL_TEAM_ETFS = [
 
 CLS_KEYWORDS = (
     "证监会", "中央汇金", "汇金", "稳市", "平准", "国家队",
-    "降准", "降息", "政治局", "央行", "关税",
-    "光模块", "CPO", "算力", "英伟达", "半导体", "科创50", "创业板",
+    "降准", "降息", "政治局", "央行", "关税", "美联储",
+    "光模块", "CPO", "算力", "英伟达", "NVDA", "OpenAI", "大模型", "砍单",
+    "半导体", "光刻机", "ASML", "芯片", "流片", "法案", "出口管制", "实体清单",
+    "机器人", "具身智能", "工业母机", "绕线机", "特斯拉", "科创50", "创业板",
 )
+
+_AI_HW_TERMS = ("英伟达", "NVDA", "光模块", "CPO", "算力", "OpenAI", "大模型", "GPU", "AI芯片", "推理", "Ada")
+_AI_BEAR_TERMS = ("砍单", "削减", "下调", "推迟", "降本", "硬件投入", "减少硬件", "推理效率", "需求放缓", "禁售", "出口管制", "反垄断")
+_SEMI_TERMS = ("光刻机", "ASML", "半导体", "芯片", "晶圆", "流片", "EDA", "刻蚀")
+_SEMI_BEAR_TERMS = ("限制", "禁令", "法案", "制裁", "断供", "收紧", "实体清单", "管制", "加征关税", "封锁")
+_MACRO_BEAR_TERMS = ("加征关税", "提高关税", "美联储加息", "通胀超预期", "地缘冲突", "全面制裁", "黑天鹅")
+_POLICY_BULL_TERMS = ("中央汇金", "汇金", "平准", "国家队", "降准", "降息", "政治局", "证监会", "央行")
+_POLICY_BULL_ACT = ("增持", "回购", "降准", "降息", "宽松", "稳市", "提振", "支持", "入市", "流动性")
+_IND_TERMS = ("英伟达", "光模块", "算力", "半导体", "机器人", "具身智能", "工业母机", "绕线机", "丝杠", "特斯拉", "中标")
+_IND_BULL_ACT = ("大单", "订单", "上调", "超预期", "突破", "量产", "收购", "扩产", "涨价", "业绩预增")
+
+
+def classify_news_impact(text: str) -> dict | None:
+    """识别财经快讯对持仓/核心赛道的重大利空或利好，返回结构化影响分级与解读。"""
+    s = str(text or "").strip()
+    if not s:
+        return None
+    sl = s.lower()
+    has_any = lambda terms: any(t.lower() in sl for t in terms)
+
+    if has_any(_AI_HW_TERMS) and has_any(_AI_BEAR_TERMS):
+        return {
+            "level": "BEARISH",
+            "tag": "【重大利空·海外算力】",
+            "advice": "警惕高位算力/光模块 CapEx 或砍单冲击，优先防守，禁止盘中盲目抄底。",
+        }
+    if has_any(_SEMI_TERMS) and has_any(_SEMI_BEAR_TERMS):
+        return {
+            "level": "BEARISH",
+            "tag": "【重大利空·半导体产能】",
+            "advice": "设备/光刻机受限短期压制流片与扩产需求，先按利空防守，不盲目当国产替代利好追买。",
+        }
+    if has_any(_MACRO_BEAR_TERMS):
+        return {
+            "level": "BEARISH",
+            "tag": "【宏观利空】",
+            "advice": "外部宏观/关税冲击，注意控制仓位与回撤。",
+        }
+    if has_any(_POLICY_BULL_TERMS) and has_any(_POLICY_BULL_ACT):
+        return {
+            "level": "BULLISH",
+            "tag": "【重大利好·政策稳市】",
+            "advice": "关注宽基 ETF 放量与情绪修复强度，确认承接再择机跟随。",
+        }
+    if has_any(_IND_TERMS) and has_any(_IND_BULL_ACT):
+        return {
+            "level": "BULLISH",
+            "tag": "【产业利好】",
+            "advice": "关注对应主线及池哥哥核心池开盘/盘中分时承接，防高开替先手接盘。",
+        }
+    return None
 
 NGA_TID = "47288722"
 NGA_AUTHOR_ID = "150058"
@@ -162,22 +215,41 @@ def evaluate_national_team_radar(
     }
 
 
-def fetch_cls_keyword_news(last_id: int) -> tuple[int, list[dict]]:
-    """拉取财联社最新电报并按关键词过滤，返回 (最新id, 命中新消息列表)。"""
-    url = "https://www.cls.cn/nodeapi/updateTelegraphList?app=CailianpressWeb&os=web&rn=20&sv=7.7.5"
+def _fetch_cls_raw(rn: int = 20) -> list[dict]:
+    url = f"https://www.cls.cn/nodeapi/updateTelegraphList?app=CailianpressWeb&os=web&rn={rn}&sv=7.7.5"
     req = urllib.request.Request(url, headers={"User-Agent": UA, "Referer": "https://www.cls.cn/telegraph"})
     try:
         with urllib.request.urlopen(req, timeout=8, context=SSL_CTX) as r:
             payload = json.loads(r.read().decode("utf-8", errors="ignore"))
-        roll = ((payload.get("data") or {}).get("roll_data") or [])
+        return (payload.get("data") or {}).get("roll_data") or []
     except Exception:
-        return last_id, []
+        return []
 
+
+def _fetch_jin10_raw() -> list[dict]:
+    url = "https://flash-api.jin10.com/get_flash_list?channel=-8200&vip=1"
+    headers = {
+        "User-Agent": UA,
+        "Referer": "https://www.jin10.com/",
+        "x-app-id": "bVBF4FyRTn5NJF5n",
+        "x-version": "1.0.0",
+    }
+    req = urllib.request.Request(url, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=8, context=SSL_CTX) as r:
+            payload = json.loads(r.read().decode("utf-8", errors="ignore"))
+        return payload.get("data") or []
+    except Exception:
+        return []
+
+
+def fetch_cls_keyword_news(last_id: int) -> tuple[int, list[dict]]:
+    """拉取财联社最新电报并按关键词与利空/利好规则过滤，返回 (最新id, 命中新消息列表)。"""
+    roll = _fetch_cls_raw(rn=20)
     if not roll:
         return last_id, []
 
     max_id = max(int(item.get("id") or 0) for item in roll)
-    # 首次启动只记录基准 ID，不回溯推送历史旧闻
     if last_id <= 0:
         return max_id, []
 
@@ -189,17 +261,128 @@ def fetch_cls_keyword_news(last_id: int) -> tuple[int, list[dict]]:
         title = str(item.get("title") or "").strip()
         content = re.sub(r"<[^>]+>", "", str(item.get("content") or "")).strip()
         full_txt = f"{title} {content}"
-        matched = [kw for kw in CLS_KEYWORDS if kw in full_txt]
-        if matched:
+        matched = [kw for kw in CLS_KEYWORDS if kw.lower() in full_txt.lower()]
+        impact = classify_news_impact(full_txt)
+        if matched or impact:
             ctime = int(item.get("ctime") or time.time())
             t_str = datetime.fromtimestamp(ctime, BJ_TZ).strftime("%H:%M")
             hits.append({
                 "id": iid,
+                "source": "财联社",
                 "time": t_str,
                 "keywords": matched[:3],
+                "impact": impact,
                 "text": (title + "：" + content if title and title not in content else content)[:220],
             })
     return max(max_id, last_id), hits
+
+
+def fetch_jin10_keyword_news(last_id: str) -> tuple[str, list[dict]]:
+    """拉取金十数据实时快讯并按关键词与利空/利好规则过滤，返回 (最新id, 命中新消息列表)。"""
+    items = _fetch_jin10_raw()
+    if not items:
+        return last_id, []
+
+    valid = [it for it in items if str(it.get("id") or "")]
+    if not valid:
+        return last_id, []
+    newest_id = max(str(it["id"]) for it in valid)
+    if not last_id:
+        return newest_id, []
+
+    hits = []
+    for it in sorted(valid, key=lambda x: str(x["id"])):  # 金十 ID 按时间戳前缀递增
+        iid = str(it["id"])
+        if iid <= last_id:
+            continue
+        data_node = it.get("data") or {}
+        raw_txt = str(data_node.get("content") or data_node.get("title") or "")
+        clean = re.sub(r"<[^>]+>", "", raw_txt).strip()
+        if not clean:
+            continue
+        matched = [kw for kw in CLS_KEYWORDS if kw.lower() in clean.lower()]
+        impact = classify_news_impact(clean)
+        if matched or impact:
+            t_raw = str(it.get("time") or "")
+            t_str = t_raw[11:16] if len(t_raw) >= 16 else datetime.now(BJ_TZ).strftime("%H:%M")
+            hits.append({
+                "id": iid,
+                "source": "金十数据",
+                "time": t_str,
+                "keywords": matched[:3],
+                "impact": impact,
+                "text": clean[:220],
+            })
+    return max(newest_id, last_id), hits
+
+
+def scan_overnight_major_news(now_bj: datetime | None = None, lookback_hours: float = 18.5) -> dict:
+    """扫描昨日盘后(15:00)至今(09:00-09:15)的财联社 + 金十数据重大利空/利好快讯。"""
+    now = now_bj or datetime.now(BJ_TZ)
+    cutoff_ts = (now - timedelta(hours=lookback_hours)).timestamp()
+    bearish: list[dict] = []
+    bullish: list[dict] = []
+    seen_sigs: set[str] = set()
+
+    def _ingest(src: str, t_str: str, text: str, ts_val: float) -> None:
+        if ts_val > 0 and ts_val < cutoff_ts:
+            return
+        imp = classify_news_impact(text)
+        if not imp:
+            return
+        sig = re.sub(r"\s+", "", text)[:28]
+        if sig in seen_sigs:
+            return
+        seen_sigs.add(sig)
+        rec = {"source": src, "time": t_str, "text": text[:180], "impact": imp}
+        if imp["level"] == "BEARISH":
+            bearish.append(rec)
+        elif imp["level"] == "BULLISH":
+            bullish.append(rec)
+
+    for item in _fetch_cls_raw(rn=60):
+        ctime = float(item.get("ctime") or 0)
+        title = str(item.get("title") or "").strip()
+        content = re.sub(r"<[^>]+>", "", str(item.get("content") or "")).strip()
+        txt = (title + "：" + content) if (title and title not in content) else content
+        t_str = datetime.fromtimestamp(ctime, BJ_TZ).strftime("%m-%d %H:%M") if ctime > 0 else ""
+        _ingest("财联社", t_str, txt, ctime)
+
+    for it in _fetch_jin10_raw():
+        data_node = it.get("data") or {}
+        clean = re.sub(r"<[^>]+>", "", str(data_node.get("content") or data_node.get("title") or "")).strip()
+        t_raw = str(it.get("time") or "")
+        ts_val = 0.0
+        if len(t_raw) >= 19:
+            try:
+                ts_val = datetime.strptime(t_raw[:19], "%Y-%m-%d %H:%M:%S").replace(tzinfo=BJ_TZ).timestamp()
+            except Exception:
+                ts_val = 0.0
+        t_str = t_raw[5:16] if len(t_raw) >= 16 else ""
+        _ingest("金十", t_str, clean, ts_val)
+
+    return {"bearish": bearish[:6], "bullish": bullish[:6]}
+
+
+def format_overnight_news_block(digest: dict | None = None) -> str:
+    """将隔夜重大利空/利好扫描结果格式化为盘前播报 Markdown 段落。"""
+    d = digest if digest is not None else scan_overnight_major_news()
+    bearish = d.get("bearish") or []
+    bullish = d.get("bullish") or []
+    if not bearish and not bullish:
+        return "### 隔夜舆情雷达（财联社 + 金十）\n- 昨日盘后至今未监测到针对核心赛道的重大利空或利好快讯。"
+    lines = ["### 隔夜舆情雷达（财联社 + 金十｜昨日盘后至今）"]
+    if bearish:
+        lines.append("- **⚠️ 重大利空预警**：")
+        for r in bearish[:4]:
+            imp = r["impact"]
+            lines.append(f"  - {imp['tag']} [{r['source']} {r['time']}] {r['text']}（{imp['advice']}）")
+    if bullish:
+        lines.append("- **🔥 重大利好催化**：")
+        for r in bullish[:4]:
+            imp = r["impact"]
+            lines.append(f"  - {imp['tag']} [{r['source']} {r['time']}] {r['text']}（{imp['advice']}）")
+    return "\n".join(lines)
 
 
 def fetch_nga_author_updates(nga_cookie: str, last_pid: int) -> tuple[int, list[dict], str]:

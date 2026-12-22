@@ -34,3 +34,4 @@ wolf_monitor.log
 daily_minute_review_*.md
 tmp_minutes/
 minute_cache/
+position_history.json
