@@ -596,5 +596,257 @@ class V36UnitTest(unittest.TestCase):
         self.assertIn("海汽集团", wx)
 
 
+
+    def test_v392_holiday_calendar_and_all_stale_detection(self) -> None:
+        import sqlite3
+        import tempfile
+        from datetime import datetime, timedelta, timezone
+        from pathlib import Path
+        import intraday_minute_monitor as imm
+        import trade_calendar as tc
+
+        # 1. 元旦假期校验：2026-01-05(周一) 的上一 A 股交易日应自动跳过 1/1~1/4 返回 2025-12-31
+        self.assertFalse(tc.is_ashare_trading_day("2026-01-01", allow_network=False))
+        self.assertFalse(tc.is_ashare_trading_day("2026-01-02", allow_network=False))
+        self.assertEqual(tc.prev_ashare_trading_day("2026-01-05", allow_network=False), "2025-12-31")
+        # 正常工作日：2026-12-23(周三) 的上一交易日是 2026-12-22(周二)
+        self.assertEqual(tc.prev_ashare_trading_day("2026-12-23", allow_network=False), "2026-12-22")
+
+        bj = timezone(timedelta(hours=8))
+        with tempfile.TemporaryDirectory() as td:
+            dbp = str(Path(td) / "test.db")
+            conn = sqlite3.connect(dbp)
+            try:
+                with conn:
+                    conn.execute("CREATE TABLE daily_bars (symbol TEXT, trade_date TEXT)")
+                    conn.execute("CREATE TABLE etf_daily_bars (symbol TEXT, trade_date TEXT)")
+                    conn.execute("CREATE TABLE minute_bars (symbol TEXT, period TEXT, ts TEXT, trade_date TEXT)")
+                    # 场景A：日线、分钟线、观察池全部同时停在 2026-12-21，在 2026-12-23（昨日12-22非节假日）必须判过期！
+                    conn.execute("INSERT INTO daily_bars VALUES ('000001.SH', '2026-12-21')")
+                    conn.execute("INSERT INTO minute_bars VALUES ('300461.SZ', '15m', '2026-12-21 15:00:00', '2026-12-21')")
+                    for esym in ("588000.SH", "159952.SZ", "512100.SH", "510300.SH"):
+                        conn.execute("INSERT INTO etf_daily_bars VALUES (?, '2026-12-21')", (esym,))
+            finally:
+                conn.close()
+            ok_all_stale, reason_all_stale = imm.is_watchlist_fresh(
+                "2026-12-21",
+                "2026-12-23",
+                db_path=dbp,
+                now_bj=datetime(2026, 12, 23, 9, 20, tzinfo=bj),
+                allow_network=False,
+                cache_dir=td,
+            )
+            self.assertFalse(ok_all_stale)
+            self.assertIn("2026-12-22", reason_all_stale)
+
+            # 场景B：单只核心 ETF (510300.SH) 日线落后一天，其余均已更新至 12-22，也必须抓出！
+            conn2 = sqlite3.connect(dbp)
+            try:
+                with conn2:
+                    conn2.execute("INSERT INTO daily_bars VALUES ('000001.SH', '2026-12-22')")
+                    conn2.execute("INSERT INTO minute_bars VALUES ('300461.SZ', '15m', '2026-12-22 15:00:00', '2026-12-22')")
+                    for esym in ("588000.SH", "159952.SZ", "512100.SH"):
+                        conn2.execute("INSERT INTO etf_daily_bars VALUES (?, '2026-12-22')", (esym,))
+            finally:
+                conn2.close()
+            ok_etf_lag, reason_etf_lag = imm.is_watchlist_fresh(
+                "2026-12-22",
+                "2026-12-23",
+                db_path=dbp,
+                now_bj=datetime(2026, 12, 23, 9, 20, tzinfo=bj),
+                allow_network=False,
+                cache_dir=td,
+            )
+            self.assertFalse(ok_etf_lag)
+            self.assertIn("510300.SH", reason_etf_lag)
+
+            # 场景C：节后首日 2026-01-05，观察池为 2025-12-31，不应误杀！
+            ok_hol, _ = imm.is_watchlist_fresh(
+                "2025-12-31",
+                "2026-01-05",
+                db_path=str(Path(td) / "none.db"),
+                now_bj=datetime(2026, 1, 5, 9, 20, tzinfo=bj),
+                allow_network=False,
+                cache_dir=td,
+            )
+            self.assertTrue(ok_hol)
+
+    def test_v392_broad_ma55_inheritance_and_partial_t1_sell_cap(self) -> None:
+        from unittest.mock import patch
+        import intraday_minute_monitor as imm
+
+        # 1. 四只宽基均处于趋势结束，隔夜继承 broad_ma55_broken=True，次日平开也必须给出 ≤5% 管住手
+        wl_trend = {
+            "sh588000": {"name": "科创50ETF", "state": "趋势结束(空仓)", "c_sig": "CASH", "below60_cnt": 18},
+            "sz159952": {"name": "创业板ETF", "state": "趋势结束(空仓)", "c_sig": "CASH", "below60_cnt": 4},
+            "sh512100": {"name": "中证1000ETF", "state": "趋势结束(空仓)", "c_sig": "CASH", "below60_cnt": 3},
+            "sh510300": {"name": "沪深300ETF", "state": "趋势结束(空仓)", "c_sig": "CASH", "below60_cnt": 27},
+        }
+        inherited, brk_list = imm.infer_broad_ma55_broken_from_baselines(wl_trend)
+        self.assertTrue(inherited)
+        self.assertEqual(len(brk_list), 4)
+        cap_info = imm.compute_daily_new_cap(broad_ma55_broken=inherited, broad_gap_pct=0.0, cash_pct=59.6)
+        self.assertTrue(cap_info["guard_hands"])
+        self.assertEqual(cap_info["cap_pct"], 5.0)
+
+        # 2. 滚动做T部分可卖：总持仓 800 股，昨日底仓 100 股 -> 减半本应卖 400 股，受 T+1 截断为 100 股
+        with patch.object(imm, "get_pos_shares", return_value={"sz300461": 800}):
+            hint = imm._format_live_lot_hint("sz300461", 55.0, "sell", 0.5, sellable_shares=100)
+        self.assertIn("昨日底仓 100股", hint)
+        self.assertIn("受T+1限制", hint)
+        self.assertIn("请以券商实时可卖数量为准", hint)
+        self.assertNotIn("400股", hint)
+
+    def test_v392_position_history_first_init_empty_corrupt_and_replay_guards(self) -> None:
+        import tempfile
+        from pathlib import Path
+        import position_history as ph
+
+        with tempfile.TemporaryDirectory() as td:
+            hp = Path(td) / "position_history.json"
+            holdings = [
+                {"tx_code": "sh588170", "name": "科创半导ETF", "shares": 95700},
+                {"tx_code": "sz300461", "name": "田中精机", "shares": 800, "opened_date": "2026-12-22"},
+            ]
+            # 1. 回放历史日期（2026-12-20 < bj_today 2026-12-22）不写入
+            self.assertFalse(ph.ensure_today_snapshot_from_config("2026-12-20", holdings, path=hp, bj_today="2026-12-22"))
+            self.assertFalse(hp.exists())
+
+            # 2. 首次初始化 2026-12-22，老持仓标为“首次建档·历史底仓”，仅 opened_date==2026-12-22 标为今日新开(T+1锁定)
+            self.assertTrue(ph.ensure_today_snapshot_from_config("2026-12-22", holdings, path=hp, bj_today="2026-12-22"))
+            _, rows = ph.build_review_positions("2026-12-22", holdings, path=hp)
+            by_code = {r["tx_code"]: r for r in rows}
+            self.assertFalse(by_code["sh588170"]["t1_locked"])
+            self.assertIn("首次建档", by_code["sh588170"]["action_tag"])
+            self.assertTrue(by_code["sz300461"]["t1_locked"])
+            self.assertIn("今日新开", by_code["sz300461"]["action_tag"])
+
+            # 3. 空仓日可正常写入空快照
+            self.assertTrue(ph.ensure_today_snapshot_from_config("2026-12-23", [], path=hp, bj_today="2026-12-23"))
+            self.assertEqual(ph.get_day_snapshot("2026-12-23", path=hp)["positions"], {})
+
+            # 4. 文件损坏时拒绝覆盖
+            hp.write_text("{bad json", encoding="utf-8")
+            self.assertFalse(ph.ensure_today_snapshot_from_config("2026-12-24", holdings, path=hp, bj_today="2026-12-24"))
+            self.assertEqual(hp.read_text(encoding="utf-8"), "{bad json")
+
+
+
+    def test_v392_intraday_regime_upgrade_downgrade_debounce_and_stale_filter(self) -> None:
+        import intraday_minute_monitor as imm
+
+        # 1. 过期宽基不参与统计：4只里3只过期(12-20)，仅1只有效且破位 -> 不触发>=2破位
+        stale_tb = {
+            "sh588000": {"name": "科创50ETF", "state": "趋势结束(空仓)", "c_sig": "CASH", "last_date": "2026-12-22"},
+            "sz159952": {"name": "创业板ETF", "state": "趋势结束(空仓)", "c_sig": "CASH", "last_date": "2026-12-20"},
+            "sh512100": {"name": "中证1000ETF", "state": "趋势结束(空仓)", "c_sig": "CASH", "last_date": "2026-12-20"},
+            "sh510300": {"name": "沪深300ETF", "state": "趋势结束(空仓)", "c_sig": "CASH", "last_date": "2026-12-20"},
+        }
+        brk_stale, brk_list_stale = imm.infer_broad_ma55_broken_from_baselines(
+            stale_tb, today_str="2026-12-23", prev_td="2026-12-22"
+        )
+        self.assertFalse(brk_stale)
+        self.assertEqual(len(brk_list_stale), 1)
+
+        # 2. 防抖：防守态下仅单只宽基短暂收复均线，不解除整体防守
+        st_def = {"market_regime": "DEFENSE", "broad_ma55_broken": True, "daily_new_cap_pct": 5.0}
+        lt_one_reclaim = {
+            "sh588000": {"state": "多头", "c_sig": "HOLD", "m60_ok": True},
+            "sz159952": {"state": "趋势结束(空仓)", "c_sig": "CASH", "below60_cnt": 4},
+            "sh512100": {"state": "趋势结束(空仓)", "c_sig": "CASH", "below60_cnt": 3},
+            "sh510300": {"state": "趋势结束(空仓)", "c_sig": "CASH", "below60_cnt": 27},
+        }
+        q_flat = {bc: {"price": 1.0, "vwap": 1.0, "vwap_valid": True, "pct": 0.3} for bc in imm.BROAD_INDEX_CODES}
+        reg_stay, _, cap_stay, _ = imm.evaluate_intraday_market_regime(
+            st_def, quotes=q_flat, live_trend_state=lt_one_reclaim, sentiment={"zt_count": 30, "dt_count": 8}, cash_pct=60.0
+        )
+        self.assertEqual(reg_stay, "DEFENSE")
+        self.assertEqual(cap_stay, 5.0)
+
+        # 3. 类似 11/4 & 11/27 放量政策反攻日：从 DEFENSE 动态升级
+        q_rally = {bc: {"price": 1.05, "vwap": 1.02, "vwap_valid": True, "pct": 3.5} for bc in imm.BROAD_INDEX_CODES}
+        reg_up, prev_up, cap_up, reason_up = imm.evaluate_intraday_market_regime(
+            st_def,
+            quotes=q_rally,
+            live_trend_state=lt_one_reclaim,
+            sentiment={"zt_count": 130, "dt_count": 2},
+            nt_radar={"pool_mult": 1.8},
+            cash_pct=60.0,
+            has_major_bull_news=True,
+        )
+        self.assertEqual(prev_up, "DEFENSE")
+        self.assertEqual(reg_up, "OFFENSE")
+        self.assertEqual(cap_up, 20.0)
+        self.assertIn("爆量反攻", reason_up)
+
+        # 4. 盘中跌停飙升 >=30：从 OFFENSE 动态降级到 DEFENSE
+        st_off = {"market_regime": "OFFENSE", "broad_ma55_broken": False, "daily_new_cap_pct": 20.0}
+        reg_dn, _, cap_dn, reason_dn = imm.evaluate_intraday_market_regime(
+            st_off, quotes=q_flat, live_trend_state=lt_one_reclaim, sentiment={"zt_count": 20, "dt_count": 35}, cash_pct=60.0
+        )
+        self.assertEqual(reg_dn, "DEFENSE")
+        self.assertEqual(cap_dn, 5.0)
+        self.assertIn("35", reason_dn)
+
+    def test_v392_wechat_push_archive_and_config_bak_backfill(self) -> None:
+        import json
+        import tempfile
+        from datetime import datetime, timedelta, timezone
+        from pathlib import Path
+        import intraday_minute_monitor as imm
+        import position_history as ph
+        from tools.backfill_prev_snapshot import backfill_snapshot_from_config_file
+
+        bj = timezone(timedelta(hours=8))
+        with tempfile.TemporaryDirectory() as td:
+            # 1. 微信推送全量归档 JSONL
+            fp = imm.archive_wechat_push(
+                "【测试告警】田中精机 -3.20%",
+                "完整正文内容：现价 55.00，触及防守位。",
+                ok=True,
+                resp_code=0,
+                meta={"signal_type": "RISK_STOP", "code": "sz300461", "price": 55.0, "market_regime": "DEFENSE", "cap_pct": 5.0},
+                log_dir=td,
+                now_bj=datetime(2026, 12, 23, 10, 15, 30, tzinfo=bj),
+            )
+            self.assertIsNotNone(fp)
+            rows = [json.loads(line) for line in Path(fp).read_text(encoding="utf-8").splitlines() if line.strip()]
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["title"], "【测试告警】田中精机 -3.20%")
+            self.assertIn("完整正文内容", rows[0]["content"])
+            self.assertTrue(rows[0]["ok"])
+            self.assertEqual(rows[0]["meta"]["market_regime"], "DEFENSE")
+
+            # 2. 从 config.py.bak 自动补建 12-21 参考快照，恢复 12-22 清仓与调仓对比
+            bak = Path(td) / "config.py.bak"
+            bak.write_text(
+                'HOLDINGS = [{"tx_code": "sh588170", "name": "科创半导ETF"}, {"tx_code": "sz300502", "name": "新易盛"}, {"tx_code": "sh688521", "name": "芯原股份"}]\n'
+                'POSITION_SHARES = {"sh588170": 110000, "sz300502": 600, "sh688521": 233}\n'
+                'POSITION_WEIGHTS = {"sh588170": 25.0, "sz300502": 20.0, "sh688521": 10.0}\n',
+                encoding="utf-8",
+            )
+            hp = Path(td) / "position_history.json"
+            ok_bf, msg_bf = backfill_snapshot_from_config_file("2026-12-21", bak, hp)
+            self.assertTrue(ok_bf)
+            self.assertIn("新易盛(600)", msg_bf)
+            snap21 = ph.get_day_snapshot("2026-12-21", path=hp)
+            self.assertEqual(snap21["source"], "historical_config_ref")
+            self.assertTrue(snap21["unverified_by_statement"])
+
+            # 结合 12-22 持仓，验证新易盛/芯原被准确识别为今日清仓、科创半导识别为今日净减
+            today_h = [
+                {"tx_code": "sh588170", "name": "科创半导ETF", "shares": 95700},
+                {"tx_code": "sz300461", "name": "田中精机", "shares": 800, "opened_date": "2026-12-22"},
+            ]
+            ph.ensure_today_snapshot_from_config("2026-12-22", today_h, path=hp, bj_today="2026-12-22")
+            prev_dt, review_rows = ph.build_review_positions("2026-12-22", today_h, path=hp)
+            self.assertEqual(prev_dt, "2026-12-21")
+            by_c = {r["tx_code"]: r for r in review_rows}
+            self.assertTrue(by_c["sz300502"]["cleared_today"])
+            self.assertTrue(by_c["sh688521"]["cleared_today"])
+            self.assertIn("今日净减", by_c["sh588170"]["action_tag"])
+            self.assertTrue(by_c["sz300461"]["t1_locked"])
+
+
 if __name__ == "__main__":
     unittest.main()

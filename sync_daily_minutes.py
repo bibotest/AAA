@@ -814,11 +814,14 @@ def build_daily_narrative_section(
     has_major_bear = any(x.get("level") == "BEARISH" for x in news_log)
     cash_avail = (100.0 - pos_p) if pos_p is not None else 50.0
     if broad_broken_cnt >= 2 or (not wl.get("bull_env") and has_major_bear):
-        cap_lbl = "0成 ~ ≤5%（防守控仓，优先持仓反T减仓，禁盲目追高）"
+        cap_num = min(5.0, max(0.0, cash_avail))
+        cap_lbl = "0成 ~ ≤5%（防守控仓参考，优先持仓反T减仓；盘中转强/高确定性可动态加配或换仓）"
     elif not wl.get("bull_env") or not wl.get("relay_friendly"):
-        cap_lbl = f"≤{min(10.0, max(0.0, cash_avail)):.0f}%（谨慎轻仓，仅做前排承接）"
+        cap_num = min(10.0, max(0.0, cash_avail))
+        cap_lbl = f"≤{cap_num:.0f}%（谨慎轻仓参考，仅做前排承接）"
     else:
-        cap_lbl = f"≤{min(20.0, max(0.0, cash_avail)):.0f}%（多头分批，严守回踩买点）"
+        cap_num = min(20.0, max(0.0, cash_avail))
+        cap_lbl = f"≤{cap_num:.0f}%（多头分批，严守回踩买点）"
     lines.append(f"- **明日新开仓上限**：**{cap_lbl}**")
 
     if holding_sims:
@@ -832,8 +835,14 @@ def build_daily_narrative_section(
 
     wl_items = wl.get("items") or []
     if wl_items:
+        def _align_pos_txt(w_item: dict) -> str:
+            raw_pos = str(w_item.get("suggested_pos") or "首仓≤10%")
+            if cap_num <= 5.0:
+                return f"防守参考≤5%（盘中转强可加配/换仓）"
+            return raw_pos
+
         buy_rows = "；".join(
-            f"{w.get('name')}({w.get('tier_label') or w.get('tag')}｜{w.get('suggested_pos', '首仓≤10%')}｜竞价承接+均价上确认)"
+            f"{w.get('name')}({w.get('tier_label') or w.get('tag')}｜{_align_pos_txt(w)}｜竞价承接+均价上确认)"
             for w in wl_items[:2]
         )
         lines.append(f"- **可买观察（≤2只）**：{buy_rows}。")

@@ -114,10 +114,33 @@ def get_pos_shares() -> dict[str, int]:
     return {}
 
 
-def _format_live_lot_hint(code: str, price: float, side: str, target_ratio: float, target_acct_pct: float = 0.0) -> str:
-    """按 config.py 的 POSITION_SHARES 生成实盘可下单股数提示（未配置时返回空串）。"""
+def _format_live_lot_hint(
+    code: str,
+    price: float,
+    side: str,
+    target_ratio: float,
+    target_acct_pct: float = 0.0,
+    *,
+    sellable_shares: int | None = None,
+) -> str:
+    """按 config.py 的 POSITION_SHARES 生成实盘可下单股数提示（卖出侧严格按 T+1 可卖股数截断）。"""
     shares_map = get_pos_shares()
     held = int(shares_map.get(code, 0) or 0)
+    if side == "sell" and sellable_shares is not None:
+        if sellable_shares <= 0:
+            return "｜【T+1锁定】可卖0股"
+        base_sh = held if held > 0 else sellable_shares
+        planned, msg = calc_sell_plan(code, base_sh, target_ratio)
+        unit = "份" if code.startswith(("sh5", "sz1")) else "股"
+        if planned > sellable_shares:
+            capped = (sellable_shares // 100) * 100 if sellable_shares >= 100 else sellable_shares
+            return (
+                f"｜实盘手数：昨日底仓 {sellable_shares}{unit}，本次参考卖 {capped}{unit}"
+                f"（受T+1限制截断，请以券商实时可卖数量为准）"
+            )
+        if msg:
+            return f"｜实盘手数：昨日底仓 {sellable_shares}{unit}，本次参考{msg}（请以券商实时可卖数量为准）"
+        return f"｜实盘手数：昨日底仓 {sellable_shares}{unit}，请以券商实时可卖数量为准"
     if held <= 0 or price <= 0:
         return ""
     if side == "sell":
@@ -201,6 +224,162 @@ def state_file_for_date(date_str: str) -> str:
 
 
 BROAD_INDEX_CODES = ("sh588000", "sz159952", "sh512100", "sh510300")
+CORE_BROAD_ETF_SYMBOLS = ("588000.SH", "159952.SZ", "512100.SH", "510300.SH")
+
+
+def infer_broad_ma55_broken_from_baselines(
+    *maps: dict | None,
+    min_broken: int = 2,
+    today_str: str = "",
+    prev_td: str | None = None,
+) -> tuple[bool, list[str]]:
+    """继承上一交易日收盘后的宽基 MA55 破位状态（自动剔除数据过期的宽基，不参与有效投票）。"""
+    broken: list[str] = []
+    for bc in BROAD_INDEX_CODES:
+        info = None
+        for m in maps:
+            if isinstance(m, dict) and bc in m and isinstance(m[bc], dict):
+                info = m[bc]
+                break
+        if not info:
+            continue
+        if today_str and info.get("last_date"):
+            _ld = str(info.get("last_date") or "")
+            if prev_td and _ld < str(prev_td):
+                continue
+            if (not prev_td) and info.get("structure") and (not current_baseline(info, today_str, prev_td)):
+                continue
+        st_txt = str(info.get("state") or "")
+        c_sig = str(info.get("c_sig") or "")
+        below60 = int(info.get("below60_cnt") or 0)
+        d_ok = info.get("d_ok")
+        is_brk = (
+            ("趋势结束" in st_txt)
+            or ("空仓" in st_txt)
+            or (c_sig == "CASH")
+            or (d_ok is False)
+            or (below60 >= 2)
+        )
+        if is_brk:
+            broken.append(str(info.get("name") or bc))
+    return (len(broken) >= int(min_broken)), broken
+
+
+def evaluate_intraday_market_regime(
+    daily_state: dict,
+    *,
+    quotes: dict,
+    live_trend_state: dict | None = None,
+    trend_baselines: dict | None = None,
+    sentiment: dict | None = None,
+    nt_radar: dict | None = None,
+    today_str: str = "",
+    prev_td: str | None = None,
+    cash_pct: float = 100.0,
+    has_major_bull_news: bool = False,
+) -> tuple[str, str, float, str]:
+    """
+    盘中动态市场状态机（DEFENSE <=5% <-> CAUTIOUS <=10% <-> OFFENSE <=20%）：
+      - 自动剔除数据过期的宽基，不参与有效统计；
+      - 防抖：单只宽基短暂收复均线不解除整体防守；
+      - 升级：应对 11/4、11/27 这类政策/放量反转日，多宽基共振转强或国家队爆量脉冲+普涨时动态升级；
+      - 降级：跌停家数 >=30 或多只有效宽基盘中走弱破位时动态降级。
+    返回 (new_regime, prev_regime, new_cap_pct, reason)。
+    """
+    prev_regime = str(daily_state.get("market_regime") or "")
+    if prev_regime not in ("DEFENSE", "CAUTIOUS", "OFFENSE"):
+        if daily_state.get("broad_ma55_broken") or float(daily_state.get("daily_new_cap_pct", 20.0)) <= 5.0:
+            prev_regime = "DEFENSE"
+        elif daily_state.get("guard_hands") or float(daily_state.get("daily_new_cap_pct", 20.0)) <= 10.0:
+            prev_regime = "CAUTIOUS"
+        else:
+            prev_regime = "OFFENSE"
+
+    lt = live_trend_state or {}
+    tb = trend_baselines or {}
+    sent = sentiment or {}
+    nt = nt_radar or {}
+
+    valid_cnt = 0
+    broken_cnt = 0
+    reclaimed_cnt = 0
+    strong_intraday_cnt = 0
+    broad_pcts: list[float] = []
+
+    for bc in BROAD_INDEX_CODES:
+        base = tb.get(bc) if isinstance(tb.get(bc), dict) else {}
+        if today_str and base and base.get("last_date"):
+            _ld2 = str(base.get("last_date") or "")
+            if prev_td and _ld2 < str(prev_td):
+                continue
+            if (not prev_td) and base.get("structure") and (not current_baseline(base, today_str, prev_td)):
+                continue
+        q = quotes.get(bc) if isinstance(quotes, dict) else None
+        st = lt.get(bc) if isinstance(lt.get(bc), dict) else {}
+        if not q and not st:
+            continue
+        valid_cnt += 1
+        st_txt = str(st.get("state") or base.get("state") or "")
+        c_sig = str(st.get("c_sig") or base.get("c_sig") or "")
+        is_brk = ("趋势结束" in st_txt) or ("空仓" in st_txt) or (c_sig == "CASH") or (int(st.get("below60_cnt") or 0) >= 2)
+        if is_brk:
+            broken_cnt += 1
+        elif st.get("m60_ok") is True or c_sig == "HOLD":
+            reclaimed_cnt += 1
+        if isinstance(q, dict) and q.get("price", 0) > 0:
+            pct = float(q.get("pct", 0.0))
+            broad_pcts.append(pct)
+            vwap_ok = (not q.get("vwap_valid")) or (float(q.get("price", 0.0)) >= float(q.get("vwap", 0.0)) * 0.998)
+            if pct >= 2.0 and vwap_ok:
+                strong_intraday_cnt += 1
+
+    avg_pct = (sum(broad_pcts) / len(broad_pcts)) if broad_pcts else 0.0
+    zt_cnt = int(sent.get("zt_count") or 0)
+    dt_cnt = int(sent.get("dt_count") or 0)
+    pool_mult = float(nt.get("pool_mult") or 0.0)
+    need_half = max(2, (valid_cnt + 1) // 2) if valid_cnt >= 2 else 2
+
+    new_regime = prev_regime
+    reason = ""
+
+    # 1. 优先检查降级（防退潮核按钮）
+    if dt_cnt >= 30:
+        new_regime = "DEFENSE"
+        reason = f"跌停家数升至 {dt_cnt}≥30，触发盘中防守降级"
+    elif valid_cnt >= 2 and broken_cnt >= 2 and avg_pct <= -0.8 and prev_regime != "DEFENSE":
+        new_regime = "DEFENSE"
+        reason = f"有效宽基 {broken_cnt}/{valid_cnt} 只破位且均跌 {avg_pct:+.2f}%，降级防守"
+    elif prev_regime == "OFFENSE" and dt_cnt >= 15 and avg_pct <= -1.0:
+        new_regime = "CAUTIOUS"
+        reason = f"跌停 {dt_cnt} 家且宽基走弱({avg_pct:+.2f}%)，降级谨慎控仓"
+    else:
+        # 2. 盘中动态升级（防抖：单只宽基短暂收复不解除防守，必须多宽基共振或爆量政策反攻）
+        mega_reversal = (pool_mult >= 1.5 and zt_cnt >= 80 and dt_cnt <= 10) or (
+            avg_pct >= 2.2 and zt_cnt >= 90 and dt_cnt <= 10
+        )
+        policy_rally = avg_pct >= 1.8 and zt_cnt >= 60 and dt_cnt <= 10 and has_major_bull_news
+        multi_broad_strong = (valid_cnt >= 2) and (
+            (reclaimed_cnt >= need_half) or (strong_intraday_cnt >= need_half)
+        )
+
+        if prev_regime == "DEFENSE":
+            if mega_reversal:
+                new_regime = "OFFENSE" if (strong_intraday_cnt >= need_half or avg_pct >= 2.2) else "CAUTIOUS"
+                reason = f"盘中爆量反攻（宽基均涨 {avg_pct:+.2f}%｜涨停 {zt_cnt}/跌停 {dt_cnt}｜国家队量比 {pool_mult:.2f}x），动态升级"
+            elif policy_rally:
+                new_regime = "CAUTIOUS"
+                reason = f"重大利好催化+宽基放量转强（均涨 {avg_pct:+.2f}%｜涨停 {zt_cnt}），由防守升级为谨慎进攻"
+            elif multi_broad_strong:
+                new_regime = "CAUTIOUS"
+                reason = f"多只有效宽基共振转强（收复 {reclaimed_cnt}/{valid_cnt}、强势 {strong_intraday_cnt}/{valid_cnt}），解除单边防守"
+        elif prev_regime == "CAUTIOUS":
+            if (valid_cnt >= 2 and broken_cnt == 0 and avg_pct >= 1.0) or mega_reversal:
+                new_regime = "OFFENSE"
+                reason = f"宽基全面修复/强普涨（均涨 {avg_pct:+.2f}%｜涨停 {zt_cnt}），升级为正常进攻档"
+
+    avail = max(0.0, float(cash_pct))
+    cap_map = {"DEFENSE": min(5.0, avail), "CAUTIOUS": min(10.0, avail), "OFFENSE": min(20.0, avail)}
+    return new_regime, prev_regime, cap_map[new_regime], reason
 
 
 def should_push_risk_stop(state: dict, code: str, cur_pct: float, step_pct: float = 2.0) -> bool:
@@ -226,6 +405,7 @@ def load_daily_state(date_str: str) -> dict:
         "overnight_major_bear": False,
         "daily_new_cap_pct": 20.0,
         "guard_hands": False,
+        "market_regime": "OFFENSE",
         "major_news_log": [],
         "holding_state": {h["tx_code"]: "NORMAL" for h in HOLDINGS},
         "watch_state": {},
@@ -300,17 +480,22 @@ def load_watchlist_payload() -> tuple[str, list[dict], dict[str, dict]]:
     return data.get('generated_date', ''), data.get('items', []), data.get('holding_trend_map', {})
 
 
-def expected_prev_trade_date_bj(today_str: str, now_bj: datetime | None = None) -> str:
-    """基于北京时间推算 today_str 之前最近一个理论工作日（周一->上周五，周二~周五->昨日，周末->周五）。"""
-    d = datetime.strptime(today_str, "%Y-%m-%d").date()
-    wd = d.weekday()
-    if wd == 0:
-        delta = 3
-    elif wd == 6:
-        delta = 2
-    else:
-        delta = 1
-    return (d - timedelta(days=delta)).strftime("%Y-%m-%d")
+def expected_prev_trade_date_bj(
+    today_str: str,
+    now_bj: datetime | None = None,
+    *,
+    allow_network: bool = True,
+    cache_dir: Path | str | None = None,
+) -> str:
+    """基于北京时间 + 自动拉取的中国 A 股法定节假日日历，精确计算 today_str 之前最近一个 A 股交易日。"""
+    try:
+        from trade_calendar import prev_ashare_trading_day
+        return prev_ashare_trading_day(today_str, cache_dir=cache_dir, allow_network=allow_network)
+    except Exception:
+        d = datetime.strptime(today_str, "%Y-%m-%d").date()
+        wd = d.weekday()
+        delta = 3 if wd == 0 else (2 if wd == 6 else 1)
+        return (d - timedelta(days=delta)).strftime("%Y-%m-%d")
 
 
 def is_watchlist_fresh(
@@ -319,8 +504,10 @@ def is_watchlist_fresh(
     *,
     db_path: str | None = None,
     now_bj: datetime | None = None,
+    allow_network: bool = True,
+    cache_dir: Path | str | None = None,
 ) -> tuple[bool, str]:
-    """校验 watchlist.json 时效（V3.9.1：结合北京时间基准日 + daily_bars/minute_bars 交叉核对，防止日线库落后导致误判有效）。"""
+    """校验 watchlist.json 时效（V3.9.2：自动拉取A股节假日日历 + 逐只核对核心ETF日线 + 日线/分钟线交叉核对）。"""
     if not gen_dt:
         return False, "观察池缺少生成日期"
     if gen_dt == today_str:
@@ -339,9 +526,14 @@ def is_watchlist_fresh(
         d_now = cur_bj.date()
         gap_days = (d_now - d_gen).days
 
+    exp_prev = expected_prev_trade_date_bj(
+        today_str, now_bj=cur_bj, allow_network=allow_network, cache_dir=cache_dir
+    )
+
     eff_db = db_path if db_path is not None else DB_PATH
     prev_daily_dt = ""
     prev_min_dt = ""
+    lagging_etfs: list[str] = []
     if eff_db and os.path.exists(eff_db):
         try:
             conn = sqlite3.connect(eff_db)
@@ -360,6 +552,18 @@ def is_watchlist_fresh(
                         (today_str,),
                     ).fetchone()
                     prev_min_dt = str(mrow[0] or "") if mrow else ""
+                has_etf = conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name='etf_daily_bars'"
+                ).fetchone()
+                if has_etf and prev_daily_dt:
+                    for esym in CORE_BROAD_ETF_SYMBOLS:
+                        erow = conn.execute(
+                            "SELECT MAX(trade_date) FROM etf_daily_bars WHERE symbol=? AND trade_date < ?",
+                            (esym, today_str),
+                        ).fetchone()
+                        edt = str(erow[0] or "") if erow else ""
+                        if edt and edt < prev_daily_dt:
+                            lagging_etfs.append(f"{esym}({edt})")
             finally:
                 conn.close()
         except Exception:
@@ -368,24 +572,33 @@ def is_watchlist_fresh(
     if prev_min_dt and prev_daily_dt and prev_daily_dt < prev_min_dt:
         return False, f"日线库落后于分钟线(日线={prev_daily_dt} < 分钟线={prev_min_dt})，请先更新日线并重跑选股"
 
+    if lagging_etfs:
+        return False, f"核心宽基ETF日线滞后于日线({prev_daily_dt})：{', '.join(lagging_etfs)}，请先同步ETF日线"
+
     latest_db_dt = max(prev_daily_dt, prev_min_dt)
     if latest_db_dt and gen_dt < latest_db_dt:
         return False, f"观察池({gen_dt})早于上一交易日({latest_db_dt})"
 
-    exp_prev = expected_prev_trade_date_bj(today_str, now_bj=cur_bj)
-    # 若本地库存在但日线/观察池均落后于北京时间理论上一工作日，且并非节假日（分钟线或当前盘后已推进）时报警
-    if prev_min_dt and gen_dt < exp_prev and prev_min_dt >= exp_prev:
-        return False, f"观察池({gen_dt})落后于北京时间上一交易日({exp_prev})"
-    if (not prev_daily_dt) and gen_dt < exp_prev and gap_days >= 2 and d_now.weekday() < 5:
-        return False, f"观察池({gen_dt})落后于北京时间上一工作日({exp_prev})且无日线校验"
+    # 自动对照中国 A 股法定节假日日历：即使日线、分钟线、观察池全部同时落后一天，也能精准识别过期且绝不误杀节后首日
+    if gen_dt < exp_prev:
+        return False, f"观察池({gen_dt})及本地库均落后于上一A股交易日({exp_prev})，请先更新日线并重跑选股"
 
     if gap_days > 10:
         return False, f"观察池({gen_dt})距今已超过10天"
     return True, f"有效({gen_dt})"
 
 
+def _tx_to_db_symbol(tx_code: str) -> str:
+    c = str(tx_code or "").strip().lower()
+    if c.startswith("sh"):
+        return f"{c[2:]}.SH"
+    if c.startswith("sz"):
+        return f"{c[2:]}.SZ"
+    return c
+
+
 def ensure_etf_minutes_synced(db_path: str = DB_PATH) -> bool:
-    """若本地 ETF 日线或 15m/60m 分钟库落后于股票日线，自动调用 tools/sync_etf_and_minutes.py 补齐。"""
+    """若任一核心宽基/持仓 ETF 日线或 15m/60m 分钟库落后于股票日线，自动调用 tools/sync_etf_and_minutes.py 补齐。"""
     if not db_path or not os.path.exists(db_path):
         return False
     need_sync = False
@@ -396,9 +609,27 @@ def ensure_etf_minutes_synced(db_path: str = DB_PATH) -> bool:
             e_max = conn.execute("SELECT MAX(trade_date) FROM etf_daily_bars").fetchone()[0] or ""
             m60 = conn.execute("SELECT MAX(trade_date) FROM minute_bars WHERE period='60m'").fetchone()[0] or ""
             m15 = conn.execute("SELECT MAX(trade_date) FROM minute_bars WHERE period='15m'").fetchone()[0] or ""
-            if d_max and (e_max < d_max or m60 < d_max or m15 < d_max):
+            lag_syms: list[str] = []
+            if d_max:
+                check_syms = list(CORE_BROAD_ETF_SYMBOLS)
+                for h in HOLDINGS:
+                    tx = str(h.get("tx_code") or "").lower()
+                    if tx.startswith(("sh5", "sz1")):
+                        sym = _tx_to_db_symbol(tx)
+                        if sym not in check_syms:
+                            check_syms.append(sym)
+                for esym in check_syms:
+                    er = conn.execute(
+                        "SELECT MAX(trade_date) FROM etf_daily_bars WHERE symbol=?",
+                        (esym,),
+                    ).fetchone()
+                    edt = str(er[0] or "") if er else ""
+                    if edt and edt < d_max:
+                        lag_syms.append(f"{esym}:{edt}")
+            if d_max and (e_max < d_max or m60 < d_max or m15 < d_max or lag_syms):
                 need_sync = True
-                print(f"[自动补数] 检测到本地库滞后(日线 {d_max}｜ETF {e_max}｜60m {m60}｜15m {m15})，正在自动同步...", flush=True)
+                lag_s = f"｜滞后ETF {','.join(lag_syms)}" if lag_syms else ""
+                print(f"[自动补数] 检测到本地库滞后(日线 {d_max}｜ETF {e_max}｜60m {m60}｜15m {m15}{lag_s})，正在自动同步...", flush=True)
         finally:
             conn.close()
     except Exception:
@@ -487,12 +718,53 @@ def calc_live_ma55(closes_hfq: list[float], scale: float, live_price: float) -> 
     return ma_now, ma_up
 
 
-def push_wechat(title: str, content: str, retries: int = 2) -> bool:
-    """带重试与严格状态返回：仅推送成功返回 True，失败不误触发冷却或已发送标记。"""
+def archive_wechat_push(
+    title: str,
+    content: str,
+    *,
+    ok: bool,
+    resp_code: int | str | None = None,
+    meta: dict | None = None,
+    log_dir: Path | str | None = None,
+    now_bj: datetime | None = None,
+) -> Path | None:
+    """全量归档每次微信推送（时间、标题、完整正文、接口结果及触发上下文）至 minute_cache/wechat_push_log_YYYY-MM-DD.jsonl。"""
+    try:
+        cur = now_bj or datetime.now(BJ_TZ)
+        cdir = Path(log_dir) if log_dir is not None else (Path(BASE_DIR) / "minute_cache")
+        cdir.mkdir(parents=True, exist_ok=True)
+        fp = cdir / f"wechat_push_log_{cur.strftime('%Y-%m-%d')}.jsonl"
+        rec = {
+            "ts": cur.strftime("%Y-%m-%d %H:%M:%S"),
+            "title": str(title),
+            "content": str(content),
+            "ok": bool(ok),
+            "resp_code": resp_code,
+            "meta": meta or {},
+        }
+        with fp.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        return fp
+    except Exception:
+        return None
+
+
+def push_wechat(
+    title: str,
+    content: str,
+    retries: int = 2,
+    *,
+    meta: dict | None = None,
+    archive: bool = True,
+) -> bool:
+    """带重试、全量归档与严格状态返回：仅推送成功返回 True，失败不误触发冷却或已发送标记。"""
     if not SERVERCHAN_KEY or "填入你" in SERVERCHAN_KEY:
         print(f"[未配置SendKey] {title}\n{content}\n", flush=True)
+        if archive:
+            archive_wechat_push(title, content, ok=True, resp_code="dry_run", meta=meta)
         return True
     data = urllib.parse.urlencode({"title": title, "desp": content}).encode("utf-8")
+    last_code: int | str | None = None
     for attempt in range(retries + 1):
         req = urllib.request.Request(
             f"https://sctapi.ftqq.com/{SERVERCHAN_KEY}.send",
@@ -502,15 +774,24 @@ def push_wechat(title: str, content: str, retries: int = 2) -> bool:
         try:
             with urllib.request.urlopen(req, timeout=12, context=SSL_CTX) as r:
                 res = json.loads(r.read().decode("utf-8"))
-            ok = res.get("code") == 0
-            print(f"[{datetime.now(BJ_TZ).strftime('%H:%M:%S')}] 推送(尝试{attempt+1}): code={res.get('code')} | {title}", flush=True)
+            last_code = res.get("code")
+            ok = last_code == 0
+            print(f"[{datetime.now(BJ_TZ).strftime('%H:%M:%S')}] 推送(尝试{attempt+1}): code={last_code} | {title}", flush=True)
             if ok:
+                if archive:
+                    archive_wechat_push(title, content, ok=True, resp_code=last_code, meta=meta)
                 return True
         except Exception as exc:
-            print(f"[推送异常 尝试{attempt+1}] {type(exc).__name__}", flush=True)
+            last_code = type(exc).__name__
+            print(f"[推送异常 尝试{attempt+1}] {last_code}", flush=True)
         if attempt < retries:
             time.sleep(3)
+    if archive:
+        archive_wechat_push(title, content, ok=False, resp_code=last_code, meta=meta)
     return False
+
+
+
 
 
 def is_cooldown_ready(daily_state: dict, key: str, cooldown: int = COOLDOWN_SECONDS) -> bool:
@@ -536,10 +817,18 @@ def mark_alert_price(daily_state: dict, key: str, price: float) -> None:
     save_daily_state(daily_state)
 
 
-def push_with_cooldown(daily_state: dict, key: str, title: str, content: str, cooldown: int = COOLDOWN_SECONDS) -> bool:
+def push_with_cooldown(
+    daily_state: dict,
+    key: str,
+    title: str,
+    content: str,
+    cooldown: int = COOLDOWN_SECONDS,
+    *,
+    meta: dict | None = None,
+) -> bool:
     if not is_cooldown_ready(daily_state, key, cooldown):
         return False
-    if push_wechat(title, content):
+    if push_wechat(title, content, meta=meta):
         mark_alert_sent(daily_state, key)
         return True
     return False
@@ -661,7 +950,7 @@ def check_structure(
         if t1_locked:
             pos_hint = f"｜【T+1锁定】今日新开可卖0股，不可卖出，严禁低吸补仓，等待次日开盘再按风控处理"
         else:
-            lot_txt = _format_live_lot_hint(code, q['price'], 'sell', 0.5)
+            lot_txt = _format_live_lot_hint(code, q['price'], 'sell', 0.5, sellable_shares=_sellable_sh)
             pos_hint = f"｜仓位参考：当前约{pw:.0f}%仓，建议防守减仓 {cut_third:.0f}%~{cut_half:.0f}%{lot_txt}（核对可卖底仓，不自动卖出）"
     elif event == 'DIP':
         lot_txt = _format_live_lot_hint(code, q['price'], 'buy', 1.0 / 3.0, probe_cap)
@@ -682,7 +971,21 @@ def check_structure(
     if code in locks:
         note += '。当日暂停低吸及同标的新开仓提醒；不自动卖出。'
     full_note = f"{note}{pos_hint}"
-    if push_wechat(f"【{labels[event]}】{h['name']} {q['pct']:+.2f}%", f"{tick:%H:%M} 现价 {q['price']:.3f}｜{full_note}"):
+    if push_wechat(
+        f"【{labels[event]}】{h['name']} {q['pct']:+.2f}%",
+        f"{tick:%H:%M} 现价 {q['price']:.3f}｜{full_note}",
+        meta={
+            "signal_type": f"STRUCTURE_{event}",
+            "code": code,
+            "name": h["name"],
+            "price": q["price"],
+            "vwap": q.get("vwap"),
+            "pct": q["pct"],
+            "market_regime": state.get("market_regime"),
+            "cap_pct": state.get("daily_new_cap_pct"),
+            "reason": note,
+        },
+    ):
         mark_alert_sent(state, key)
         if event == 'DIP':
             state.setdefault('open_pos_t', {})[code] = {
@@ -1090,6 +1393,16 @@ def run_monitor_loop() -> None:
                     "m60_closes": list(b.get("m60_tail_closes", [])),
                     "m15_closes": list(b.get("m15_tail_closes", [])),
                 }
+            _inh_broken, _inh_list = infer_broad_ma55_broken_from_baselines(
+                live_trend_state, trend_baselines, today_str=today_str, prev_td=prev_td
+            )
+            if _inh_broken and not daily_state.get("broad_ma55_broken"):
+                daily_state["broad_ma55_broken"] = True
+                daily_state["market_regime"] = "DEFENSE"
+                daily_state["guard_hands"] = True
+                daily_state["daily_new_cap_pct"] = min(5.0, float(daily_state.get("daily_new_cap_pct", 20.0)))
+                save_daily_state(daily_state)
+                print(f"[宽基破位继承] 上一交易日有效宽基已破MA55({'/'.join(_inh_list)})，自动延续防守控仓状态。", flush=True)
 
         # 进程可能隔夜常驻，不能只在启动时发。手动预览不写入自动发送状态。
         if now.weekday() < 5 and 910 <= hm < 925 and not daily_state.get('premarket_sent'):
@@ -1233,14 +1546,23 @@ def run_monitor_loop() -> None:
                 if bc in quotes and quotes[bc].get("open", 0) > 0
             ]
             broad_gap_avg = sum(broad_gaps) / len(broad_gaps) if broad_gaps else 0.0
+            _auc_broken, _ = infer_broad_ma55_broken_from_baselines(
+                live_trend_state, trend_baselines, wl_trend_map, today_str=today_str, prev_td=prev_td
+            )
+            if _auc_broken and not daily_state.get("broad_ma55_broken"):
+                daily_state["broad_ma55_broken"] = True
             cap_info = compute_daily_new_cap(
-                broad_ma55_broken=bool(daily_state.get("broad_ma55_broken")),
+                broad_ma55_broken=bool(daily_state.get("broad_ma55_broken")) or _auc_broken,
                 overnight_major_bear=bool(daily_state.get("overnight_major_bear")),
                 broad_gap_pct=broad_gap_avg,
+                limit_down_cnt=int(sentiment.get("dt_count", 0)) if isinstance(sentiment, dict) else 0,
                 cash_pct=cash_pct,
             )
             daily_state["daily_new_cap_pct"] = float(cap_info["cap_pct"])
             daily_state["guard_hands"] = bool(cap_info.get("guard_hands", False))
+            daily_state["market_regime"] = (
+                "DEFENSE" if float(cap_info["cap_pct"]) <= 5.0 else ("CAUTIOUS" if cap_info.get("guard_hands") else "OFFENSE")
+            )
             save_daily_state(daily_state)
             prev_amt_map = load_prev_day_amount_yi(
                 [h["tx_code"] for h in HOLDINGS] + [w["tx_code"] for w in (watchlist or [])]
@@ -1481,11 +1803,13 @@ def run_monitor_loop() -> None:
                     if code in BROAD_INDEX_CODES:
                         daily_state["broad_ma55_broken"] = True
                         save_daily_state(daily_state)
-                    _ma_t1_locked, _ = is_holding_t1_locked(code, today_str)
+                    _h_match = next((x for x in HOLDINGS if x.get("tx_code") == code), None)
+                    _ma_t1_locked, _ma_sellable = is_holding_t1_locked(code, today_str, _h_match)
                     if _ma_t1_locked and pw > 0:
                         cut_txt = "【T+1锁定】今日新开可卖0股，不可卖出，严禁低吸补仓，等次日开盘处理"
                     else:
-                        cut_txt = f"建议立即减仓 {max(5.0, round(pw/2.0)):.0f}%（约当前 {pw:.0f}% 持仓的一半）或清仓" if pw > 0 else "观察防守"
+                        _ma_lot = _format_live_lot_hint(code, q["price"], "sell", 0.5, sellable_shares=_ma_sellable) if pw > 0 else ""
+                        cut_txt = f"建议立即减仓 {max(5.0, round(pw/2.0)):.0f}%（约当前 {pw:.0f}% 持仓的一半）{_ma_lot}" if pw > 0 else "观察防守"
                     if push_with_cooldown(
                         daily_state, f"ma55_break_{code}",
                         f"【MA55破位防守】{b['name']} {q['pct']:+.2f}%",
@@ -1516,6 +1840,53 @@ def run_monitor_loop() -> None:
             if is_15m_bar:
                 daily_state["checked_15m"].append(hm)
             save_daily_state(daily_state)
+
+        # 盘中动态市场状态升级/降级检查（应对 11/4、11/27 政策/放量转折日或盘中突发退潮）
+        if 940 <= hm <= 1450:
+            _has_bull_news = any(
+                isinstance(x, dict) and x.get("level") == "BULLISH"
+                for x in (daily_state.get("major_news_log") or [])
+            )
+            _new_reg, _prev_reg, _new_cap, _reg_reason = evaluate_intraday_market_regime(
+                daily_state,
+                quotes=quotes,
+                live_trend_state=live_trend_state,
+                trend_baselines=trend_baselines,
+                sentiment=sentiment,
+                nt_radar=nt_radar,
+                today_str=today_str,
+                prev_td=prev_td,
+                cash_pct=cash_pct,
+                has_major_bull_news=_has_bull_news,
+            )
+            if _new_reg != _prev_reg and _reg_reason:
+                _rank = {"DEFENSE": 0, "CAUTIOUS": 1, "OFFENSE": 2}
+                _is_up = _rank.get(_new_reg, 0) > _rank.get(_prev_reg, 0)
+                _reg_key = f"market_regime_{'up' if _is_up else 'down'}_{_new_reg}"
+                if is_cooldown_ready(daily_state, _reg_key, 1800):
+                    daily_state["market_regime"] = _new_reg
+                    daily_state["daily_new_cap_pct"] = float(_new_cap)
+                    daily_state["guard_hands"] = (_new_reg != "OFFENSE")
+                    daily_state["broad_ma55_broken"] = (_new_reg == "DEFENSE")
+                    save_daily_state(daily_state)
+                    _act_lbl = "市场状态升级" if _is_up else "市场状态降级"
+                    push_with_cooldown(
+                        daily_state,
+                        _reg_key,
+                        f"【{_act_lbl}】{_prev_reg}→{_new_reg}（参考≤{_new_cap:.0f}%）",
+                        f"**状态切换**：`{_prev_reg}` → **`{_new_reg}`**（盘中参考新开上限调整为 **≤{_new_cap:.0f}%**）\n"
+                        f"**触发依据**：{_reg_reason}。\n"
+                        f"**盘面快照**：{nt_radar.get('summary', '')}｜{sentiment.get('summary_line', '')}",
+                        cooldown=1800,
+                        meta={
+                            "signal_type": "MARKET_REGIME_CHANGE",
+                            "prev_regime": _prev_reg,
+                            "market_regime": _new_reg,
+                            "cap_pct": _new_cap,
+                            "reason": _reg_reason,
+                        },
+                    )
+                    log_signal("REGIME_" + _new_reg, "sh000001", "市场状态", 0.0, 0.0, 0.0, _reg_reason)
 
         # 固定节点 2：11:30 午间复盘
         if 1129 <= hm <= 1131 and (not daily_state.get("midday_sent")):
@@ -1639,11 +2010,12 @@ def run_monitor_loop() -> None:
                         log_signal("RISK_STOP_T1_LOCKED", code, name, q["price"], q["vwap"], q["pct"], f"T+1锁定|跌破{h['stop_pct']}%")
                     continue
                 cut_amt = max(5.0, round(pw / 2.0))
+                _rs_lot = _format_live_lot_hint(code, q["price"], "sell", 0.5, sellable_shares=sellable_sh)
                 if should_push_risk_stop(daily_state, code, q["pct"]) and push_with_cooldown(
                     daily_state, f"hold_{code}_stop",
                     f"【持仓风控·卖出预警】{name} {q['pct']:+.2f}%",
                     f"现价 **{q['price']:.3f}**（当前约 **{pw:.0f}%** 仓｜MA55：`{t_state}`），跌破当日风控线 {h['stop_pct']}%。\n"
-                    f"**仓位建议**：已锁定当日 **RISK_BLOCK**（停止低吸），建议果断减仓 **{cut_amt:.0f}%**（约一半持仓）保护本金。{sent_note}",
+                    f"**仓位建议**：已锁定当日 **RISK_BLOCK**（停止低吸），建议果断减仓 **{cut_amt:.0f}%**（约一半持仓）{_rs_lot}保护本金。{sent_note}",
                 ):
                     daily_state.setdefault("last_risk_stop_pct", {})[code] = float(q["pct"])
                     save_daily_state(daily_state)
@@ -1715,7 +2087,7 @@ def run_monitor_loop() -> None:
                     else f"高于分时均价 {q['vwap']:.3f} 达 {q['vwap_dev']:+.2f}%"
                 )
                 rev_ratio = 0.5 if not allow_pos_t else (1.0 / 3.0)
-                lot_txt = _format_live_lot_hint(code, q["price"], "sell", rev_ratio)
+                lot_txt = _format_live_lot_hint(code, q["price"], "sell", rev_ratio, sellable_shares=sellable_sh)
                 def_hint = (
                     f"当前处于 `{t_state}`，借反抽果断反T/减仓 **{sell_pct:.0f}%**（约现有 {pw:.0f}% 仓的一半）{lot_txt}，不急着接回。"
                     if not allow_pos_t
@@ -1779,40 +2151,55 @@ def run_monitor_loop() -> None:
                 guard_hands = bool(daily_state.get("guard_hands", False)) or is_broad_market_broken(daily_state)[0]
                 alloc_used = float(daily_state.get("allocated_cash_pct", 0.0))
                 rem_cash = max(0.0, min(cash_pct - alloc_used, daily_cap - alloc_used))
-                guard_prefix = "【⚠️管住手·防守日仅轻仓试错≤5%】" if guard_hands else ""
-                budget_note = (
-                    f"{guard_prefix}⚠️ 今日新开仓额度已满（余约 {rem_cash:.0f}% / 上限 {daily_cap:.0f}%），仅限由弱势旧仓反抽置换，严禁透支"
-                    if rem_cash < 3.0
-                    else f"{guard_prefix}{pos_s}（今日剩余新开额度约 {rem_cash:.0f}% / 上限 {daily_cap:.0f}%｜浮亏超-8%禁加仓/-12%硬止血）"
-                )
+                eff_step = min(5.0, daily_cap) if guard_hands else (5.0 if is_dragon else min(10.0, daily_cap))
+                eff_step = max(0.0, min(eff_step, rem_cash)) if rem_cash >= 3.0 else 0.0
+                swap_hint_wl = _pick_swap_candidates(quotes, trend_baselines)
+                swap_tail = f"（{swap_hint_wl}）" if swap_hint_wl else ""
+                quota_full = rem_cash < 3.0
+                if quota_full:
+                    budget_note = (
+                        f"【观察/换仓参考｜已达参考上限 {daily_cap:.0f}%】今日参考新开额度已满（不再累加虚拟仓位）；"
+                        f"若盘中转强或确定性极高，可考虑卖出/反T当前弱势旧仓腾挪换仓{swap_tail}"
+                    )
+                elif guard_hands:
+                    budget_note = (
+                        f"【⚠️管住手·防守参考≤{eff_step:.0f}%】已按防守日降档（今日参考余量 {rem_cash:.0f}% / 上限 {daily_cap:.0f}%；"
+                        f"若盘中冰点转强/确定性高，可动态加配或卖弱换强{swap_tail}｜浮亏超-8%禁加仓/-12%硬止血）"
+                    )
+                else:
+                    budget_note = (
+                        f"建议参考仓位 ≤{eff_step:.0f}%（今日参考余量 {rem_cash:.0f}% / 上限 {daily_cap:.0f}%｜浮亏超-8%禁加仓/-12%硬止血）"
+                    )
+                pb_title_act = "观察/换仓" if quota_full else "低吸买入"
+                bk_title_act = "观察/换仓" if quota_full else "点火买入"
                 if (-1.5 <= q["pct"] <= 3.8) and (-0.5 <= q["vwap_dev"] <= 0.6) and (q["price"] > q["low"] * 1.005) and (hm >= 940):
                     if price_moved_enough(daily_state, pb_key, q["price"], 1.5) and push_with_cooldown(
                         daily_state, pb_key,
-                        f"【{prefix}·低吸买入】{name}{format_chi_badge(code, chi_map)} {q['pct']:+.2f}%",
+                        f"【{prefix}·{pb_title_act}】{name}{format_chi_badge(code, chi_map)} {q['pct']:+.2f}%",
                         f"{tier_lbl}（{tag}）｜现价 **{q['price']:.2f}**，回踩均价 {q['vwap']:.2f} 企稳，低点 {q['low']:.2f} 防守。\n"
                         f"{(format_chi_detail(code, chi_map) + chr(10)) if code in chi_map else ''}"
                         f"**仓位建议**：{budget_note}。{sent_note}",
                         cooldown=1800,
                     ):
                         mark_alert_price(daily_state, pb_key, q["price"])
-                        step_alloc = min(5.0, daily_cap) if guard_hands else (5.0 if is_dragon else 10.0)
-                        daily_state["allocated_cash_pct"] = float(daily_state.get("allocated_cash_pct", 0.0)) + step_alloc
+                        if (not quota_full) and eff_step > 0:
+                            daily_state["allocated_cash_pct"] = min(daily_cap, alloc_used + eff_step)
                         save_daily_state(daily_state)
-                        log_signal("OPEN_PULLBACK", code, name, q["price"], q["vwap"], q["pct"], f"{tier_lbl}|{pos_s}")
+                        log_signal("OPEN_PULLBACK", code, name, q["price"], q["vwap"], q["pct"], f"{tier_lbl}|step={eff_step:.0f}%")
                 elif (hm >= 940) and (2.0 <= q["pct"] <= 4.5) and (0.8 <= q["vwap_dev"] <= 2.2) and (d5 >= 1.2):
                     if price_moved_enough(daily_state, bk_key, q["price"], 1.5) and push_with_cooldown(
                         daily_state, bk_key,
-                        f"【{prefix}·点火买入】{name}{format_chi_badge(code, chi_map)} {q['pct']:+.2f}%",
+                        f"【{prefix}·{bk_title_act}】{name}{format_chi_badge(code, chi_map)} {q['pct']:+.2f}%",
                         f"{tier_lbl}（{tag}）｜5分钟急拉 **{d5:+.2f}%**，站稳均价 {q['vwap']:.2f}，防守看均价。\n"
                         f"{(format_chi_detail(code, chi_map) + chr(10)) if code in chi_map else ''}"
                         f"**仓位建议**：{budget_note}。{sent_note}",
                         cooldown=1800,
                     ):
                         mark_alert_price(daily_state, bk_key, q["price"])
-                        step_alloc = min(5.0, daily_cap) if guard_hands else (5.0 if is_dragon else 10.0)
-                        daily_state["allocated_cash_pct"] = float(daily_state.get("allocated_cash_pct", 0.0)) + step_alloc
+                        if (not quota_full) and eff_step > 0:
+                            daily_state["allocated_cash_pct"] = min(daily_cap, alloc_used + eff_step)
                         save_daily_state(daily_state)
-                        log_signal("OPEN_BREAKOUT", code, name, q["price"], q["vwap"], q["pct"], f"{tier_lbl}|{pos_s}")
+                        log_signal("OPEN_BREAKOUT", code, name, q["price"], q["vwap"], q["pct"], f"{tier_lbl}|step={eff_step:.0f}%")
 
         # 池哥哥核心池盘中确定性买点与异动监控（确认启动/承接即提示买入，允许卖弱换强）
         if 940 <= hm <= 1445 and chi_stocks:

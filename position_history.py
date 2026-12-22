@@ -2,22 +2,32 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 BASE_DIR = Path(__file__).resolve().parent
 DEFAULT_HISTORY_PATH = BASE_DIR / "position_history.json"
+BJ_TZ = timezone(timedelta(hours=8))
+
+
+def _load_history_with_status(path: Path | str | None = None) -> tuple[dict[str, dict[str, Any]], bool]:
+    """返回 (history_dict, is_corrupted)。文件不存在不算损坏；JSON 解析失败或非 dict 视为损坏。"""
+    p = Path(path) if path else DEFAULT_HISTORY_PATH
+    if not p.exists():
+        return {}, False
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            return data, False
+        return {}, True
+    except Exception:
+        return {}, True
 
 
 def load_history(path: Path | str | None = None) -> dict[str, dict[str, Any]]:
-    p = Path(path) if path else DEFAULT_HISTORY_PATH
-    if not p.exists():
-        return {}
-    try:
-        data = json.loads(p.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except Exception:
-        return {}
+    hist, _ = _load_history_with_status(path)
+    return hist
 
 
 def get_prev_snapshot(
@@ -51,18 +61,35 @@ def ensure_today_snapshot_from_config(
     pos_shares: dict[str, int] | None = None,
     pos_weights: dict[str, float] | None = None,
     path: Path | str | None = None,
+    *,
+    bj_today: str | None = None,
+    allow_empty: bool = True,
 ) -> bool:
-    """若本地缺少 position_history.json 或缺少当日快照，自动基于 config.py 持仓生成兜底快照（不覆盖已有记录）。"""
-    if not target_date or not config_holdings:
+    """
+    若本地缺少 position_history.json 或缺少当日快照，自动基于 config.py 持仓生成兜底快照：
+      1. 不覆盖已有日期记录；
+      2. 若 position_history.json 已损坏，拒绝静默覆盖；
+      3. 回放历史日期（target_date < bj_today）时，不把当前 config 持仓写入过去日期；
+      4. 支持空仓（positions={}）落盘，避免空仓日误沿用更早持仓。
+    """
+    if not target_date:
         return False
+    cur_bj_date = bj_today if bj_today is not None else datetime.now(BJ_TZ).strftime("%Y-%m-%d")
+    if cur_bj_date and target_date < cur_bj_date:
+        return False
+
     p = Path(path) if path else DEFAULT_HISTORY_PATH
-    hist = load_history(p)
+    hist, corrupted = _load_history_with_status(p)
+    if corrupted:
+        print(f"[持仓历史告警] {p} JSON 损坏，已跳过自动初始化以防覆盖原始记录！", flush=True)
+        return False
     if target_date in hist:
         return False
+
     pos_shares = pos_shares or {}
     pos_weights = pos_weights or {}
     positions: dict[str, dict[str, Any]] = {}
-    for h in config_holdings:
+    for h in (config_holdings or []):
         tx = str(h.get("tx_code") or "").strip().lower()
         if not tx:
             continue
@@ -77,11 +104,13 @@ def ensure_today_snapshot_from_config(
         if h.get("opened_date"):
             entry["opened_date"] = str(h["opened_date"]).strip()
         positions[tx] = entry
-    if not positions:
+
+    if not positions and not allow_empty:
         return False
+
     hist[target_date] = {
         "source": "auto_config_init",
-        "position_pct": round(sum(v["weight_pct"] for v in positions.values()), 2),
+        "position_pct": round(sum(v["weight_pct"] for v in positions.values()), 2) if positions else 0.0,
         "positions": positions,
     }
     try:
@@ -121,9 +150,13 @@ def build_review_positions(
 ) -> tuple[str | None, list[dict[str, Any]]]:
     """
     对比昨日收盘快照与今日收盘快照，生成当日复盘持仓清单：
-      - 昨日持有 & 今日清仓：保留在复盘里，按开盘底仓回测信号并标记 cleared_today=True
-      - 昨日未持有 & 今日新开仓：标记 t1_locked=True，start_shares=0（禁止做T和止损卖出）
-      - 昨日持有 & 今日继续持有：按 start_shares 作为 T+1 可卖底仓，并记录增减仓变化
+      - 若存在前一日快照：
+        * 昨日持有 & 今日清仓：保留在复盘里，按开盘底仓回测信号并标记 cleared_today=True
+        * 昨日未持有 & 今日新开仓：标记 t1_locked=True，start_shares=0（禁止做T和止损卖出）
+        * 昨日持有 & 今日继续持有：按 start_shares 作为 T+1 可卖底仓，并记录增减仓变化
+      - 若无前一日快照（首次建档）：
+        * 明确标记“首次建档·历史底仓”，不再误把原有老持仓全部当成今日新开；
+        * 仅当 opened_date == target_date 时标记为今日新开(T+1锁定)。
     """
     pos_shares = pos_shares or {}
     pos_weights = pos_weights or {}
@@ -135,8 +168,8 @@ def build_review_positions(
     prev_pos = (prev_snap or {}).get("positions") or {}
     today_pos = (today_snap or {}).get("positions") or {}
 
-    if not prev_pos and not today_pos:
-        # 兼容无历史快照文件时的回退行为
+    if prev_snap is None and not today_pos and today_snap is None:
+        # 完全无历史快照文件时的回退行为
         out = []
         for tx, h in cfg_by_code.items():
             sh = int(pos_shares.get(tx) or h.get("shares") or 0)
@@ -154,7 +187,7 @@ def build_review_positions(
                 "pos_t_vwap": float(h.get("pos_t_vwap", -2.0)),
                 "t1_locked": is_new,
                 "cleared_today": False,
-                "action_tag": "今日新开(T+1锁定)" if is_new else "持仓",
+                "action_tag": "今日新开(T+1锁定)" if is_new else f"首次建档·历史底仓({sh})",
             })
         return None, out
 
@@ -164,37 +197,54 @@ def build_review_positions(
         if cc and cc not in all_codes:
             all_codes.append(cc)
 
+    has_prev_snap = prev_snap is not None
     rows: list[dict[str, Any]] = []
     for tx in all_codes:
         p_info = prev_pos.get(tx) or {}
         t_info = today_pos.get(tx) or {}
         c_info = cfg_by_code.get(tx) or {}
 
-        start_sh = int(p_info.get("shares") or 0)
         if today_snap is not None:
             end_sh = int(t_info.get("shares") or 0)
         else:
             end_sh = int(pos_shares.get(tx) or c_info.get("shares") or 0)
 
-        if start_sh <= 0 and end_sh <= 0:
-            continue
+        opened_dt = str(t_info.get("opened_date") or c_info.get("opened_date") or "").strip()
+        is_explicit_new = opened_dt == target_date
 
-        t1_locked = (start_sh <= 0 and end_sh > 0) or (
-            str(t_info.get("opened_date") or c_info.get("opened_date") or "").strip() == target_date and start_sh <= 0
-        )
-        cleared_today = start_sh > 0 and end_sh == 0
-        delta_sh = end_sh - start_sh
+        if has_prev_snap:
+            start_sh = int(p_info.get("shares") or 0)
+            if start_sh <= 0 and end_sh <= 0:
+                continue
+            t1_locked = (start_sh <= 0 and end_sh > 0) or (is_explicit_new and start_sh <= 0)
+            cleared_today = start_sh > 0 and end_sh == 0
+            delta_sh = end_sh - start_sh
 
-        if cleared_today:
-            action_tag = f"今日清仓({start_sh}→0)"
-        elif t1_locked:
-            action_tag = f"今日新开(0→{end_sh}｜T+1锁定)"
-        elif delta_sh < 0:
-            action_tag = f"今日净减({start_sh}→{end_sh})"
-        elif delta_sh > 0:
-            action_tag = f"今日净加({start_sh}→{end_sh})"
+            if cleared_today:
+                action_tag = f"今日清仓({start_sh}→0)"
+            elif t1_locked:
+                action_tag = f"今日新开(0→{end_sh}｜T+1锁定)"
+            elif delta_sh < 0:
+                action_tag = f"今日净减({start_sh}→{end_sh})"
+            elif delta_sh > 0:
+                action_tag = f"今日净加({start_sh}→{end_sh})"
+            else:
+                action_tag = f"持仓未动({end_sh})"
         else:
-            action_tag = f"持仓未动({end_sh})"
+            # 首次建档（无前一日快照）：不妄断全部为今日新开，仅 opened_date==target_date 判新开
+            if end_sh <= 0:
+                continue
+            if is_explicit_new:
+                start_sh = 0
+                delta_sh = end_sh
+                t1_locked = True
+                action_tag = f"今日新开(0→{end_sh}｜T+1锁定)"
+            else:
+                start_sh = end_sh
+                delta_sh = 0
+                t1_locked = False
+                action_tag = f"首次建档·历史底仓({end_sh})"
+            cleared_today = False
 
         is_etf = tx.startswith(("sh5", "sz1"))
         default_stop = -3.0 if is_etf else -5.0
