@@ -243,8 +243,9 @@ def infer_broad_ma55_broken_from_baselines(
                 break
         if not info:
             continue
-        if today_str and info.get("last_date"):
-            _ld = str(info.get("last_date") or "")
+        _info_dt = info.get("trade_date") or info.get("last_date")
+        if today_str and _info_dt:
+            _ld = str(_info_dt)
             if prev_td and _ld < str(prev_td):
                 continue
             if (not prev_td) and info.get("structure") and (not current_baseline(info, today_str, prev_td)):
@@ -308,8 +309,9 @@ def evaluate_intraday_market_regime(
 
     for bc in BROAD_INDEX_CODES:
         base = tb.get(bc) if isinstance(tb.get(bc), dict) else {}
-        if today_str and base and base.get("last_date"):
-            _ld2 = str(base.get("last_date") or "")
+        _base_dt = (base.get("trade_date") or base.get("last_date")) if base else ""
+        if today_str and _base_dt:
+            _ld2 = str(_base_dt)
             if prev_td and _ld2 < str(prev_td):
                 continue
             if (not prev_td) and base.get("structure") and (not current_baseline(base, today_str, prev_td)):
@@ -358,7 +360,9 @@ def evaluate_intraday_market_regime(
             avg_pct >= 2.2 and zt_cnt >= 90 and dt_cnt <= 10
         )
         policy_rally = avg_pct >= 1.8 and zt_cnt >= 60 and dt_cnt <= 10 and has_major_bull_news
-        multi_broad_strong = (valid_cnt >= 2) and (
+        # 严格互斥：当仍有 >=2 只宽基破位且均值偏弱(avg_pct < 0)或跌停>=15时，绝不触发普通升级（根治反复横跳）
+        no_downgrade_conflict = (broken_cnt < 2 or avg_pct >= 0.0) and (dt_cnt < 15)
+        multi_broad_strong = (valid_cnt >= 2) and no_downgrade_conflict and (
             (reclaimed_cnt >= need_half) or (strong_intraday_cnt >= need_half)
         )
 
@@ -373,7 +377,7 @@ def evaluate_intraday_market_regime(
                 new_regime = "CAUTIOUS"
                 reason = f"多只有效宽基共振转强（收复 {reclaimed_cnt}/{valid_cnt}、强势 {strong_intraday_cnt}/{valid_cnt}），解除单边防守"
         elif prev_regime == "CAUTIOUS":
-            if (valid_cnt >= 2 and broken_cnt == 0 and avg_pct >= 1.0) or mega_reversal:
+            if (valid_cnt >= 2 and broken_cnt == 0 and avg_pct >= 1.0 and dt_cnt < 10) or mega_reversal:
                 new_regime = "OFFENSE"
                 reason = f"宽基全面修复/强普涨（均涨 {avg_pct:+.2f}%｜涨停 {zt_cnt}），升级为正常进攻档"
 
@@ -1546,6 +1550,11 @@ def run_monitor_loop() -> None:
                 if bc in quotes and quotes[bc].get("open", 0) > 0
             ]
             broad_gap_avg = sum(broad_gaps) / len(broad_gaps) if broad_gaps else 0.0
+            try:
+                auc_sentiment = fetch_market_sentiment(today_str, cache_ttl=180)
+            except Exception:
+                auc_sentiment = {"available": False}
+            auc_dt_cnt = int(auc_sentiment.get("dt_count", 0)) if (isinstance(auc_sentiment, dict) and auc_sentiment.get("available")) else -1
             _auc_broken, _ = infer_broad_ma55_broken_from_baselines(
                 live_trend_state, trend_baselines, wl_trend_map, today_str=today_str, prev_td=prev_td
             )
@@ -1555,7 +1564,7 @@ def run_monitor_loop() -> None:
                 broad_ma55_broken=bool(daily_state.get("broad_ma55_broken")) or _auc_broken,
                 overnight_major_bear=bool(daily_state.get("overnight_major_bear")),
                 broad_gap_pct=broad_gap_avg,
-                limit_down_cnt=int(sentiment.get("dt_count", 0)) if isinstance(sentiment, dict) else 0,
+                limit_down_cnt=(auc_dt_cnt if auc_dt_cnt >= 0 else 0),
                 cash_pct=cash_pct,
             )
             daily_state["daily_new_cap_pct"] = float(cap_info["cap_pct"])
@@ -1571,6 +1580,7 @@ def run_monitor_loop() -> None:
                 f"**今日仓位纪律**：**{cap_info['label']}**（{cap_info['reason']}）",
                 f"**隔夜美股**：" + (" / ".join(f"{k} {v:+.2f}%" for k, v in us_cache.items()) or "暂无"),
                 f"**账户仓位**：总持仓约 **{total_pos:.0f}%** / 现金约 **{cash_pct:.0f}%**",
+                f"**短线情绪**：{auc_sentiment.get('summary_line', '未知') if auc_sentiment.get('available') else '情绪数据暂未就绪（未知）'}",
                 "\n### 一、固定持仓 09:30 防守与操作（MA55多周期 + 竞价占昨比）",
             ]
             for h in HOLDINGS:
@@ -1863,30 +1873,28 @@ def run_monitor_loop() -> None:
                 _rank = {"DEFENSE": 0, "CAUTIOUS": 1, "OFFENSE": 2}
                 _is_up = _rank.get(_new_reg, 0) > _rank.get(_prev_reg, 0)
                 _reg_key = f"market_regime_{'up' if _is_up else 'down'}_{_new_reg}"
-                if is_cooldown_ready(daily_state, _reg_key, 1800):
-                    daily_state["market_regime"] = _new_reg
-                    daily_state["daily_new_cap_pct"] = float(_new_cap)
-                    daily_state["guard_hands"] = (_new_reg != "OFFENSE")
-                    daily_state["broad_ma55_broken"] = (_new_reg == "DEFENSE")
-                    save_daily_state(daily_state)
-                    _act_lbl = "市场状态升级" if _is_up else "市场状态降级"
-                    push_with_cooldown(
-                        daily_state,
-                        _reg_key,
-                        f"【{_act_lbl}】{_prev_reg}→{_new_reg}（参考≤{_new_cap:.0f}%）",
-                        f"**状态切换**：`{_prev_reg}` → **`{_new_reg}`**（盘中参考新开上限调整为 **≤{_new_cap:.0f}%**）\n"
-                        f"**触发依据**：{_reg_reason}。\n"
-                        f"**盘面快照**：{nt_radar.get('summary', '')}｜{sentiment.get('summary_line', '')}",
-                        cooldown=1800,
-                        meta={
-                            "signal_type": "MARKET_REGIME_CHANGE",
-                            "prev_regime": _prev_reg,
-                            "market_regime": _new_reg,
-                            "cap_pct": _new_cap,
-                            "reason": _reg_reason,
-                        },
-                    )
-                    log_signal("REGIME_" + _new_reg, "sh000001", "市场状态", 0.0, 0.0, 0.0, _reg_reason)
+                # 状态更新与消息冷却彻底解耦：行情真实变好/变差立即切换状态并即时推送（不吞掉真实切换）
+                daily_state["market_regime"] = _new_reg
+                daily_state["daily_new_cap_pct"] = float(_new_cap)
+                daily_state["guard_hands"] = (_new_reg != "OFFENSE")
+                daily_state["broad_ma55_broken"] = (_new_reg == "DEFENSE")
+                save_daily_state(daily_state)
+                _act_lbl = "市场状态升级" if _is_up else "市场状态降级"
+                push_wechat(
+                    f"【{_act_lbl}】{_prev_reg}→{_new_reg}（参考≤{_new_cap:.0f}%）",
+                    f"**状态切换**：`{_prev_reg}` → **`{_new_reg}`**（盘中参考新开上限调整为 **≤{_new_cap:.0f}%**）\n"
+                    f"**触发依据**：{_reg_reason}。\n"
+                    f"**盘面快照**：{nt_radar.get('summary', '')}｜{sentiment.get('summary_line', '')}",
+                    meta={
+                        "signal_type": "MARKET_REGIME_CHANGE",
+                        "prev_regime": _prev_reg,
+                        "market_regime": _new_reg,
+                        "cap_pct": _new_cap,
+                        "reason": _reg_reason,
+                    },
+                )
+                mark_alert_sent(daily_state, _reg_key)
+                log_signal("REGIME_" + _new_reg, "sh000001", "市场状态", 0.0, 0.0, 0.0, _reg_reason)
 
         # 固定节点 2：11:30 午间复盘
         if 1129 <= hm <= 1131 and (not daily_state.get("midday_sent")):

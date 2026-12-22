@@ -885,5 +885,73 @@ class V36UnitTest(unittest.TestCase):
                 conn.close()
 
 
+
+    def test_v393_no_flip_flop_and_trade_date_stale_filter(self) -> None:
+        import intraday_minute_monitor as imm
+
+        # 1. GPT 复现场景：4只宽基中2只破位、2只持有、均跌 -1.2%、跌停 4 家，连续评估 3 次必须稳定在 DEFENSE，绝不反复横跳
+        st = {"market_regime": "DEFENSE", "broad_ma55_broken": True, "daily_new_cap_pct": 5.0}
+        lt = {
+            "sh588000": {"state": "趋势结束(空仓)", "c_sig": "CASH", "below60_cnt": 18},
+            "sz159952": {"state": "趋势结束(空仓)", "c_sig": "CASH", "below60_cnt": 4},
+            "sh512100": {"state": "多头", "c_sig": "HOLD", "m60_ok": True},
+            "sh510300": {"state": "多头", "c_sig": "HOLD", "m60_ok": True},
+        }
+        q_weak = {bc: {"price": 1.0, "vwap": 1.01, "vwap_valid": True, "pct": -1.2} for bc in imm.BROAD_INDEX_CODES}
+        seq = []
+        for _ in range(3):
+            nr, _, _, _ = imm.evaluate_intraday_market_regime(
+                st, quotes=q_weak, live_trend_state=lt, sentiment={"zt_count": 30, "dt_count": 4}, cash_pct=60.0
+            )
+            st["market_regime"] = nr
+            seq.append(nr)
+        self.assertEqual(seq, ["DEFENSE", "DEFENSE", "DEFENSE"])
+
+        # 2. 真实趋势快照字段 trade_date 过期时同样被剔除出有效统计
+        tb_td = {
+            "sh588000": {"name": "科创50ETF", "state": "趋势结束(空仓)", "c_sig": "CASH", "trade_date": "2026-12-22"},
+            "sz159952": {"name": "创业板ETF", "state": "趋势结束(空仓)", "c_sig": "CASH", "trade_date": "2026-12-20"},
+            "sh512100": {"name": "中证1000ETF", "state": "趋势结束(空仓)", "c_sig": "CASH", "trade_date": "2026-12-20"},
+            "sh510300": {"name": "沪深300ETF", "state": "趋势结束(空仓)", "c_sig": "CASH", "trade_date": "2026-12-20"},
+        }
+        brk, brk_list = imm.infer_broad_ma55_broken_from_baselines(tb_td, today_str="2026-12-23", prev_td="2026-12-22")
+        self.assertFalse(brk)
+        self.assertEqual(len(brk_list), 1)
+
+    def test_v393_etf_sina_fallback_normalizes_volume_100x(self) -> None:
+        import sqlite3
+        import tempfile
+        from pathlib import Path
+        from tools.sync_etf_and_minutes import backfill_lagging_etf_from_sina, init_tables
+
+        with tempfile.TemporaryDirectory() as td:
+            dbp = str(Path(td) / "test.db")
+            conn = sqlite3.connect(dbp)
+            try:
+                init_tables(conn)
+                # 腾讯单位=手 (11,342,234)，新浪单位=份 (1,134,223,400) -> 差 100 倍，应自动 ÷100
+                conn.execute(
+                    "INSERT INTO etf_daily_bars VALUES ('510300.SH', '沪深300ETF', '2026-12-21', 5.9, 6.1, 5.8, 6.0, 11342234)"
+                )
+                conn.commit()
+
+                def _fake_sina(tx: str, datalen: int = 15):
+                    return [
+                        {"trade_date": "2026-12-21", "open": 3.95, "high": 4.05, "low": 3.90, "close": 4.00, "volume": 1134223400.0},
+                        {"trade_date": "2026-12-22", "open": 4.02, "high": 4.10, "low": 3.98, "close": 4.06, "volume": 4840924455.0},
+                    ]
+
+                added = backfill_lagging_etf_from_sina(
+                    conn, "sh510300", "510300.SH", "沪深300ETF", "2026-12-22", sina_fetcher=_fake_sina
+                )
+                self.assertEqual(added, 1)
+                vol = conn.execute(
+                    "SELECT volume FROM etf_daily_bars WHERE symbol='510300.SH' AND trade_date='2026-12-22'"
+                ).fetchone()[0]
+                self.assertAlmostEqual(float(vol), 48409244.55, places=1)
+            finally:
+                conn.close()
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -226,15 +226,22 @@ def backfill_lagging_etf_from_sina(
         return 0
 
     existing = {
-        str(r[0]): float(r[1])
-        for r in conn.execute("SELECT trade_date, close FROM etf_daily_bars WHERE symbol=?", (sym,)).fetchall()
+        str(r[0]): (float(r[1]), float(r[2] or 0.0))
+        for r in conn.execute("SELECT trade_date, close, volume FROM etf_daily_bars WHERE symbol=?", (sym,)).fetchall()
         if r[1] and float(r[1]) > 0
     }
     adj_factor = 1.0
+    vol_scale = 1.0
     for b in reversed(sina_bars):
         d = b["trade_date"]
         if d in existing and b["close"] > 0:
-            adj_factor = existing[d] / b["close"]
+            ex_c, ex_v = existing[d]
+            adj_factor = ex_c / b["close"]
+            # 关键修复：腾讯 ETF 日线成交量单位为“手”，新浪日线为“份/股”(差 100 倍)
+            if ex_v > 0 and b["volume"] > 0:
+                v_ratio = b["volume"] / ex_v
+                if 50.0 <= v_ratio <= 200.0:
+                    vol_scale = 0.01
             break
 
     to_insert = []
@@ -250,7 +257,7 @@ def backfill_lagging_etf_from_sina(
             round(b["high"] * adj_factor, 4),
             round(b["low"] * adj_factor, 4),
             round(b["close"] * adj_factor, 4),
-            b["volume"],
+            round(b["volume"] * vol_scale, 2),
         ))
     if not to_insert:
         return 0
