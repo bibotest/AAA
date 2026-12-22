@@ -85,6 +85,38 @@ _ts_history: dict[str, deque] = {}
 
 BAR60_CLOSE_HM = {1030, 1130, 1400, 1500}
 BAR15_CLOSE_HM = set(BAR_ENDS)
+BROAD_MARKET_ETFS = ('sh588000', 'sz159952', 'sh512100', 'sh510300')
+
+
+def normalize_quote_vol_vwap(
+    vol_raw: float, amt_wan: float, low_p: float, high_p: float, code: str = ''
+) -> tuple[float, float, bool]:
+    """自动识别腾讯行情成交量单位（手 vs 科创板股），返回 (vol_hand, vwap, vwap_valid)。"""
+    if vol_raw <= 0:
+        return 0.0, 0.0, False
+    vwap_lot = (amt_wan * 10000.0) / (vol_raw * 100.0) if amt_wan > 0 else 0.0
+    if vwap_lot > 0 and low_p * 0.95 <= vwap_lot <= high_p * 1.05:
+        return vol_raw, vwap_lot, True
+    vwap_share = (amt_wan * 10000.0) / vol_raw if amt_wan > 0 else 0.0
+    if vwap_share > 0 and low_p * 0.95 <= vwap_share <= high_p * 1.05:
+        return vol_raw / 100.0, vwap_share, True
+    if code.startswith('sh688'):
+        return vol_raw / 100.0, 0.0, False
+    return vol_raw, vwap_lot, False
+
+
+def is_broad_market_broken(state: dict) -> tuple[bool, list[str]]:
+    """判断当日是否已有宽基 ETF 触发日线/60m MA55 破位熔断。"""
+    broken = [str(c) for c in (state.get('broad_ma55_broken') or []) if c]
+    return bool(broken), broken
+
+
+def should_push_risk_stop(state: dict, code: str, pct: float, step_pct: float = 2.0) -> bool:
+    """RISK_STOP 阶梯降噪：首次破位必推，后续需比上次告警再多跌 step_pct 才重推。"""
+    last_map = state.get('risk_stop_last_pct') or {}
+    if code not in last_map:
+        return True
+    return float(pct) <= float(last_map[code]) - float(step_pct)
 
 
 def get_pos_weights() -> dict[str, float]:
@@ -542,6 +574,7 @@ def check_structure(
     if not event:
         return
     if event == 'DIP' and (not can_observe or not q['vwap_valid'] or q['vol_hand'] <= 0
+                           or is_broad_market_broken(state)[0]
                            or q['low'] <= q['prev_close'] * (1 + h['stop_pct'] / 100)):
         return
     pw = float(pos_pct) if pos_pct is not None else get_pos_weights().get(code, 0.0)
@@ -604,11 +637,10 @@ def fetch_a_quotes(tx_codes: list[str]) -> dict[str, dict]:
         price = float(parts[3] or 0) or float(parts[9] or 0)
         if price <= 0:
             continue
-        open_p, vol_hand, amt_wan = float(parts[5] or 0), float(parts[6] or 0), float(parts[37] or 0)
+        open_p, vol_raw, amt_wan = float(parts[5] or 0), float(parts[6] or 0), float(parts[37] or 0)
         high_p, low_p = float(parts[33] or price), float(parts[34] or price)
         quote_dt = str(parts[30] or "")[:8]  # YYYYMMDD
-        vwap = (amt_wan * 10000.0) / (vol_hand * 100.0) if vol_hand > 0 else 0.0
-        vwap_valid = (vwap > 0) and (low_p * 0.95 <= vwap <= high_p * 1.05)
+        vol_hand, vwap, vwap_valid = normalize_quote_vol_vwap(vol_raw, amt_wan, low_p, high_p, code)
         out[code] = {
             "price": price,
             "prev_close": prev_close,
@@ -1162,6 +1194,11 @@ def run_monitor_loop() -> None:
 
                 pw = pos_weights.get(code, 0.0)
                 if should_break:
+                    if code in BROAD_MARKET_ETFS:
+                        bm = daily_state.setdefault("broad_ma55_broken", [])
+                        if code not in bm:
+                            bm.append(code)
+                            save_daily_state(daily_state)
                     cut_txt = f"建议立即减仓 {max(5.0, round(pw/2.0)):.0f}%（约当前 {pw:.0f}% 持仓的一半）或清仓" if pw > 0 else "观察防守"
                     if push_with_cooldown(
                         daily_state, f"ma55_break_{code}",
@@ -1172,6 +1209,9 @@ def run_monitor_loop() -> None:
                     ):
                         log_signal("MA55_BREAK", code, b["name"], q["price"], q["vwap"], q["pct"], reason)
                 elif prev_d != "HOLD" and new_d == "HOLD" and not blocked(daily_state, code):
+                    if code in (daily_state.get("broad_ma55_broken") or []):
+                        daily_state["broad_ma55_broken"] = [c for c in daily_state["broad_ma55_broken"] if c != code]
+                        save_daily_state(daily_state)
                     add_txt = f"当前 {pw:.0f}% 仓可恢复持股/5%~8%滚动做T" if pw > 0 else "可按波段计划观察"
                     if push_with_cooldown(
                         daily_state, f"ma55_res_{code}",
@@ -1283,12 +1323,14 @@ def run_monitor_loop() -> None:
                 daily_state["holding_state"][code] = "RISK_BLOCK"
                 save_daily_state(daily_state)
                 cut_amt = max(5.0, round(pw / 2.0))
-                if push_with_cooldown(
+                if should_push_risk_stop(daily_state, code, q["pct"], step_pct=2.0) and push_with_cooldown(
                     daily_state, f"hold_{code}_stop",
                     f"【持仓风控·卖出预警】{name} {q['pct']:+.2f}%",
                     f"现价 **{q['price']:.3f}**（当前约 **{pw:.0f}%** 仓｜MA55：`{t_state}`），跌破当日风控线 {h['stop_pct']}%。\n"
                     f"**仓位建议**：已锁定当日 **RISK_BLOCK**（停止低吸），建议果断减仓 **{cut_amt:.0f}%**（约一半持仓）保护本金。{sent_note}",
                 ):
+                    daily_state.setdefault("risk_stop_last_pct", {})[code] = round(float(q["pct"]), 2)
+                    save_daily_state(daily_state)
                     log_signal("RISK_STOP", code, name, q["price"], q["vwap"], q["pct"], f"跌破{h['stop_pct']}%|{t_state}")
                 continue
 
@@ -1374,7 +1416,7 @@ def run_monitor_loop() -> None:
                     mark_alert_price(daily_state, rev_key, q["price"])
                     log_signal("REV_T_SELL", code, name, q["price"], q["vwap"], q["pct"], f"{reason_txt}|卖{sell_pct:.0f}%")
 
-            elif allow_pos_t and q["vwap_dev"] <= h["pos_t_vwap"] and q["pct"] <= -1.5:
+            elif allow_pos_t and (not is_broad_market_broken(daily_state)[0]) and q["vwap_dev"] <= h["pos_t_vwap"] and q["pct"] <= -1.5:
                 buy_pct = min(8.0, max(5.0, round(pw / 4.0)))
                 lot_txt = _format_live_lot_hint(code, q["price"], "buy", 1.0 / 3.0, buy_pct)
                 if push_with_cooldown(
@@ -1486,11 +1528,13 @@ def run_monitor_loop() -> None:
                         log_signal("CHI_CERTAIN_BUY", code, name, q["price"], q["vwap"], q["pct"], f"d5={d5:+.2f}%")
                 elif (hm >= 945) and (-2.0 <= q["pct"] <= 2.5) and (-0.4 <= q["vwap_dev"] <= 0.6) and (q["price"] > q["low"] * 1.008) and (cs.get("style") == "bottom_build" or intraday_high_pct >= 2.0):
                     ck = f"chi_buy_dip_{code}"
+                    _bm_broken, _bm_list = is_broad_market_broken(daily_state)
+                    _bm_warn = f"\n**大盘警示**：【⚠️大盘破位·谨慎轻仓】宽基({'/'.join(_bm_list)})已破MA55，系统性弱势日切勿重仓接力。" if _bm_broken else ""
                     if price_moved_enough(daily_state, ck, q["price"], 1.8) and push_with_cooldown(
                         daily_state, ck,
                         f"【池哥哥同观点·承接买入】{name} {q['pct']:+.2f}%",
                         f"{detail}\n**触发信号**：回踩分时均价 {q['vwap']:.2f} 附近获强承接，现价 **{q['price']:.2f}**（日内低点 {q['low']:.2f} 防守）{lot_hint}。\n"
-                        f"**仓位与换仓**：{swap_line}",
+                        f"**仓位与换仓**：{swap_line}{_bm_warn}",
                         cooldown=2400,
                     ):
                         mark_alert_price(daily_state, ck, q["price"])

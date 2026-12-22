@@ -197,9 +197,29 @@ def _load_daily_hfq_close_map(conn: sqlite3.Connection, sym: str, is_etf: bool) 
     return {}
 
 
+def _get_minute_targets() -> list[tuple[str, str, str, bool]]:
+    targets = list(MINUTE_TARGETS)
+    seen = {t[0] for t in targets}
+    try:
+        import config as _cfg
+        for h in getattr(_cfg, 'HOLDINGS', []) or []:
+            tx = str(h.get('tx_code') or '').strip().lower()
+            if not tx or tx in seen or len(tx) < 8:
+                continue
+            mkt = 'SH' if tx.startswith('sh') else 'SZ'
+            sym = f'{tx[2:]}.{mkt}'
+            name = str(h.get('name') or sym)
+            is_etf = tx.startswith(('sh5', 'sz1'))
+            targets.append((tx, sym, name, is_etf))
+            seen.add(tx)
+    except Exception:
+        pass
+    return targets
+
+
 def sync_minute_bars(conn: sqlite3.Connection) -> None:
     print("\n[2/2] 同步 7 只核心标的 60 分钟与 15 分钟 K 线（自动按日线后复权对齐）...", flush=True)
-    for tx, sym, name, is_etf in MINUTE_TARGETS:
+    for tx, sym, name, is_etf in _get_minute_targets():
         hfq_map = _load_daily_hfq_close_map(conn, sym, is_etf)
         for scale in (60, 15):
             period = f"{scale}m"

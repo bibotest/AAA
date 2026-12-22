@@ -208,5 +208,63 @@ class V36UnitTest(unittest.TestCase):
         self.assertEqual([ts.strftime("%H:%M") for ts in b60.index], ["10:30", "11:30", "14:00", "15:00"])
 
 
+    def test_normalize_quote_vol_vwap_star_market_shares_to_lots(self) -> None:
+        import intraday_minute_monitor as imm
+        # 芯原股份 sh688521: 腾讯返回股数 1000000 股，成交额 8672 万元 -> 真实 VWAP=86.72，应自动转成 10000 手
+        vol_hand, vwap, ok = imm.normalize_quote_vol_vwap(
+            vol_raw=1000000.0, amt_wan=8672.0, low_p=85.5, high_p=88.0, code="sh688521"
+        )
+        self.assertTrue(ok)
+        self.assertAlmostEqual(vol_hand, 10000.0, places=2)
+        self.assertAlmostEqual(vwap, 86.72, places=2)
+        # 普通主板/创业板：腾讯返回手数 10000 手，成交额 5626 万元 -> 真实 VWAP=56.26
+        vol_hand2, vwap2, ok2 = imm.normalize_quote_vol_vwap(
+            vol_raw=10000.0, amt_wan=5626.0, low_p=53.99, high_p=58.98, code="sz300461"
+        )
+        self.assertTrue(ok2)
+        self.assertAlmostEqual(vol_hand2, 10000.0, places=2)
+        self.assertAlmostEqual(vwap2, 56.26, places=2)
+
+    def test_broad_market_broken_blocks_structure_dip(self) -> None:
+        from datetime import datetime
+        from unittest.mock import patch
+        import intraday_minute_monitor as imm
+        state = {
+            "date": "2026-12-22",
+            "holding_state": {},
+            "structure_locks": {},
+            "last_alert": {},
+            "broad_ma55_broken": ["sh588000"],
+        }
+        h = {"tx_code": "sh588170", "name": "科创半导ETF", "stop_pct": -3.0}
+        base = {
+            "date": "2026-12-21",
+            "close": 0.80,
+            "structure": {"lower": 0.75, "upper": 0.85, "phase": "B反", "rebound": True, "broken": False},
+        }
+        q = {
+            "price": 0.786, "prev_close": 0.801, "open": 0.80, "high": 0.808, "low": 0.782,
+            "pct": -1.87, "vwap": 0.797, "vwap_valid": True, "vwap_dev": -1.41, "vol_hand": 50000.0,
+        }
+        pushed = []
+        with patch.object(imm, "live_event", return_value=("DIP", "深跌企稳")),              patch.object(imm, "push_wechat", side_effect=lambda *a, **kw: pushed.append(a) or True):
+            imm.check_structure(
+                state, h, base, q, datetime(2026, 12, 22, 11, 23), True,
+                prev_td="2026-12-21", pos_pct=21.8, cash_pct=59.6,
+            )
+        self.assertEqual(len(pushed), 0)
+
+    def test_risk_stop_stepped_deduplication(self) -> None:
+        import intraday_minute_monitor as imm
+        st = {"risk_stop_last_pct": {}}
+        self.assertTrue(imm.should_push_risk_stop(st, "sz300502", -5.14, step_pct=2.0))
+        st["risk_stop_last_pct"]["sz300502"] = -5.14
+        # -5.45 / -6.01 未再多跌 2% -> 不刷屏
+        self.assertFalse(imm.should_push_risk_stop(st, "sz300502", -5.45, step_pct=2.0))
+        self.assertFalse(imm.should_push_risk_stop(st, "sz300502", -6.01, step_pct=2.0))
+        # -7.58 再多跌超过 2% -> 二次告警
+        self.assertTrue(imm.should_push_risk_stop(st, "sz300502", -7.58, step_pct=2.0))
+
+
 if __name__ == "__main__":
     unittest.main()
