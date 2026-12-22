@@ -53,12 +53,21 @@ _POLICY_BULL_TERMS = ("中央汇金", "汇金", "平准", "国家队", "降准",
 _POLICY_BULL_ACT = ("增持", "回购", "降准", "降息", "宽松", "稳市", "提振", "支持", "入市", "流动性")
 _IND_TERMS = ("英伟达", "光模块", "算力", "半导体", "机器人", "具身智能", "工业母机", "绕线机", "丝杠", "特斯拉", "中标")
 _IND_BULL_ACT = ("大单", "订单", "上调", "超预期", "突破", "量产", "收购", "扩产", "涨价", "业绩预增")
+_NEGATION_PATTERNS = (
+    r"澄清", r"辟谣", r"不实", r"假消息", r"谣言",
+    r"未收到", r"未接到", r"否认", r"并非", r"不存在",
+    r"取消.{0,8}(限制|禁令|管制|关税|制裁|法案)",
+    r"(解除|放宽|豁免).{0,8}(限制|禁令|管制|关税|制裁)",
+    r"(没有|暂无|暂不|无|推迟|否认).{0,8}(降息|降准|增持|回购|宽松|计划|打算)",
+)
 
 
 def classify_news_impact(text: str) -> dict | None:
     """识别财经快讯对持仓/核心赛道的重大利空或利好，返回结构化影响分级与解读。"""
     s = str(text or "").strip()
     if not s:
+        return None
+    if any(re.search(pat, s) for pat in _NEGATION_PATTERNS):
         return None
     sl = s.lower()
     has_any = lambda terms: any(t.lower() in sl for t in terms)
@@ -215,15 +224,33 @@ def evaluate_national_team_radar(
     }
 
 
+_CLS_LAST_ERR_TS = 0.0
+
+
 def _fetch_cls_raw(rn: int = 20) -> list[dict]:
-    url = f"https://www.cls.cn/nodeapi/updateTelegraphList?app=CailianpressWeb&os=web&rn={rn}&sv=7.7.5"
-    req = urllib.request.Request(url, headers={"User-Agent": UA, "Referer": "https://www.cls.cn/telegraph"})
-    try:
-        with urllib.request.urlopen(req, timeout=8, context=SSL_CTX) as r:
-            payload = json.loads(r.read().decode("utf-8", errors="ignore"))
-        return (payload.get("data") or {}).get("roll_data") or []
-    except Exception:
-        return []
+    global _CLS_LAST_ERR_TS
+    urls = (
+        f"https://www.cls.cn/nodeapi/telegraphList?app=CailianpressWeb&os=web&rn={rn}&sv=7.7.5",
+        f"https://www.cls.cn/v1/roll/get_roll_list?app=CailianpressWeb&os=web&rn={rn}&sv=7.7.5",
+        f"https://www.cls.cn/nodeapi/updateTelegraphList?app=CailianpressWeb&os=web&rn={rn}&sv=7.7.5",
+    )
+    last_exc: Exception | None = None
+    for url in urls:
+        req = urllib.request.Request(url, headers={"User-Agent": UA, "Referer": "https://www.cls.cn/telegraph"})
+        try:
+            with urllib.request.urlopen(req, timeout=8, context=SSL_CTX) as r:
+                payload = json.loads(r.read().decode("utf-8", errors="ignore"))
+            rows = (payload.get("data") or {}).get("roll_data") or []
+            if rows:
+                return rows
+        except Exception as exc:
+            last_exc = exc
+            continue
+    now_ts = time.time()
+    if last_exc is not None and now_ts - _CLS_LAST_ERR_TS >= 600:
+        _CLS_LAST_ERR_TS = now_ts
+        print(f"[财联社快讯异常，已降级金十主源] {last_exc}", flush=True)
+    return []
 
 
 def _fetch_jin10_raw() -> list[dict]:

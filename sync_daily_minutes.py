@@ -654,11 +654,15 @@ def build_yesterday_review_block(
     if not prev_items:
         return [f"- 上一交易日（{prev_date}）观察池为空仓观望（0只候选），严守空仓纪律。"]
 
-    ret_map: dict[str, float] = {}
+    day_ret_map: dict[str, float] = {}
+    intra_ret_map: dict[str, float] = {}
     for s in summaries:
         tx = secid_to_tx(str(s.get("secid", "")))
         if tx:
-            ret_map[tx] = float(s.get("intraday_ret", 0.0))
+            if s.get("day_ret") is not None:
+                day_ret_map[tx] = float(s["day_ret"])
+            if s.get("intraday_ret") is not None:
+                intra_ret_map[tx] = float(s["intraday_ret"])
 
     right_hits: list[str] = []
     wrong_hits: list[str] = []
@@ -667,9 +671,12 @@ def build_yesterday_review_block(
     for it in prev_items:
         tx = str(it.get("tx_code", "")).lower()
         name = str(it.get("name", tx))
-        ret = ret_map.get(tx)
+        # V3.9.1 统一口径：优先采用 昨收→今收全天涨跌幅（day_ret 或日线库），杜绝分钟/日线口径混用
+        ret = day_ret_map.get(tx)
         if ret is None:
             ret = _lookup_today_ret_from_db(tx, today, db_path=db_path)
+        if ret is None:
+            ret = intra_ret_map.get(tx)
         if ret is None:
             neutral_hits.append(f"{name}(今日数据待补)")
             continue
@@ -1009,7 +1016,8 @@ def run_daily_minute_review(
     pos_shares_map = (getattr(cfg, "POSITION_SHARES", None) or {}) if cfg else {}
     prev_snap_date: str | None = None
     try:
-        from position_history import build_review_positions
+        from position_history import build_review_positions, ensure_today_snapshot_from_config
+        ensure_today_snapshot_from_config(today, holdings_list, pos_shares_map, pos_weights_map)
         prev_snap_date, review_positions = build_review_positions(
             today, holdings_list, pos_shares_map, pos_weights_map
         )
@@ -1115,6 +1123,13 @@ def run_daily_minute_review(
                 df_1m = res.pop("df_1m")
                 res["secid"] = sid
                 res["name"] = name or label
+                _b_pc = float((baselines_by_sid.get(sid) or {}).get("prev_close") or 0.0)
+                if _b_pc > 0:
+                    res["day_ret"] = round((res["close"] / _b_pc - 1.0) * 100.0, 2)
+                else:
+                    _db_ret = _lookup_today_ret_from_db(secid_to_tx(sid), today)
+                    if _db_ret is not None:
+                        res["day_ret"] = _db_ret
                 h_cfg = holdings_by_sid.get(sid)
                 if h_cfg is not None:
                     b_info = baselines_by_sid.get(sid, {})
@@ -1202,19 +1217,18 @@ def run_daily_minute_review(
         f"- 原始分钟数据：{cache_note}",
         "",
     ]
-    lines.extend(
-        build_daily_narrative_section(
-            today,
-            summaries,
-            holding_sims,
-            hot_boards,
-            wl_payload=wl_payload,
-            day_snap=day_snap,
-            chi_map=chi_map,
-            market_overview=market_overview,
-            major_news_log=major_news_log,
-        )
+    narrative_lines = build_daily_narrative_section(
+        today,
+        summaries,
+        holding_sims,
+        hot_boards,
+        wl_payload=wl_payload,
+        day_snap=day_snap,
+        chi_map=chi_map,
+        market_overview=market_overview,
+        major_news_log=major_news_log,
     )
+    lines.extend(narrative_lines)
     if hot_boards:
         lines.extend([
             "",
@@ -1280,15 +1294,41 @@ def run_daily_minute_review(
     report_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     if push_fn and summaries:
-        top_lines = "\n".join(
-            f"- **{s['name']}**：日内 {s['intraday_ret']:+.2f}%｜均价上方 {s['above_vwap_pct']:.0f}%｜5m脉冲 {s['max_5m_jump']:+.2f}%"
-            for s in summaries[:6]
-        )
+        wx_body = build_wechat_daily_summary(narrative_lines, summaries, today, report_path.name)
         push_fn(
-            f"【17:00盘后分钟复盘】已分析 {len(summaries)} 只（{mode_lbl}）",
-            f"已完成 {today} 1m/5m/15m/60m 分钟级统计，报告已保存至 `{report_path.name}`。\n\n{top_lines}",
+            f"17:00盘后复盘｜{today[5:]} ({len(summaries)}只)",
+            wx_body,
         )
     return report_path
+
+
+def build_wechat_daily_summary(
+    narrative_lines: list[str],
+    summaries: list[dict[str, Any]],
+    today: str,
+    report_name: str,
+) -> str:
+    """提炼六段式复盘核心（速览 + 持仓总览 + 明日操作总表 + 前排前4），适配微信一屏阅读。"""
+    keep_sections = {"### [一、今日速览]", "### [二、我的持仓昨→今复盘]", "### [五、明日操作总表]"}
+    picked: list[str] = []
+    active = False
+    for ln in narrative_lines:
+        if ln.startswith("### "):
+            active = ln.strip() in keep_sections
+            if active:
+                picked.append(ln)
+        elif active and ln.strip():
+            picked.append(ln)
+    top_lines = "\n".join(
+        f"- **{s['name']}**：日内 {s['intraday_ret']:+.2f}%｜均价上 {s['above_vwap_pct']:.0f}%"
+        for s in summaries[:4]
+    )
+    parts = [f"已完成 `{today}` 分钟复盘，完整报告见 `{report_name}`。"]
+    if picked:
+        parts.append("\n".join(picked))
+    if top_lines:
+        parts.append("### 核心池前排\n" + top_lines)
+    return "\n\n".join(parts)
 
 
 def main() -> None:

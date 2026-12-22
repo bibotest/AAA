@@ -45,6 +45,52 @@ def get_day_snapshot(
     return snap if isinstance(snap, dict) else None
 
 
+def ensure_today_snapshot_from_config(
+    target_date: str,
+    config_holdings: list[dict[str, Any]] | None = None,
+    pos_shares: dict[str, int] | None = None,
+    pos_weights: dict[str, float] | None = None,
+    path: Path | str | None = None,
+) -> bool:
+    """若本地缺少 position_history.json 或缺少当日快照，自动基于 config.py 持仓生成兜底快照（不覆盖已有记录）。"""
+    if not target_date or not config_holdings:
+        return False
+    p = Path(path) if path else DEFAULT_HISTORY_PATH
+    hist = load_history(p)
+    if target_date in hist:
+        return False
+    pos_shares = pos_shares or {}
+    pos_weights = pos_weights or {}
+    positions: dict[str, dict[str, Any]] = {}
+    for h in config_holdings:
+        tx = str(h.get("tx_code") or "").strip().lower()
+        if not tx:
+            continue
+        sh = int(pos_shares.get(tx) or h.get("shares") or 0)
+        if sh <= 0:
+            continue
+        entry: dict[str, Any] = {
+            "name": h.get("name", tx),
+            "shares": sh,
+            "weight_pct": float(pos_weights.get(tx, h.get("weight_pct", 10.0))),
+        }
+        if h.get("opened_date"):
+            entry["opened_date"] = str(h["opened_date"]).strip()
+        positions[tx] = entry
+    if not positions:
+        return False
+    hist[target_date] = {
+        "source": "auto_config_init",
+        "position_pct": round(sum(v["weight_pct"] for v in positions.values()), 2),
+        "positions": positions,
+    }
+    try:
+        p.write_text(json.dumps(hist, ensure_ascii=False, indent=2), encoding="utf-8")
+        return True
+    except Exception:
+        return False
+
+
 def get_sellable_shares(
     tx_code: str,
     target_date: str,

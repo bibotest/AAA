@@ -344,17 +344,26 @@ class V36UnitTest(unittest.TestCase):
     def test_v39_compute_daily_new_cap_and_auction_ratio(self) -> None:
         import intraday_minute_monitor as imm
         c0 = imm.compute_daily_new_cap(limit_down_cnt=35, cash_pct=60.0)
-        self.assertEqual(c0["cap_pct"], 0.0)
-        self.assertIn("0成", c0["label"])
+        self.assertEqual(c0["cap_pct"], 5.0)
+        self.assertTrue(c0["guard_hands"])
+        self.assertIn("管住手", c0["label"])
+
+        # 单纯低开不锁死，不触发管住手
+        c_low = imm.compute_daily_new_cap(overnight_major_bear=False, broad_gap_pct=-1.2, cash_pct=60.0)
+        self.assertEqual(c_low["cap_pct"], 20.0)
+        self.assertFalse(c_low["guard_hands"])
 
         c1 = imm.compute_daily_new_cap(overnight_major_bear=True, broad_gap_pct=-1.2, cash_pct=60.0)
-        self.assertEqual(c1["cap_pct"], 0.0)
+        self.assertEqual(c1["cap_pct"], 10.0)
+        self.assertTrue(c1["guard_hands"])
 
         c2 = imm.compute_daily_new_cap(broad_ma55_broken=True, cash_pct=60.0)
         self.assertEqual(c2["cap_pct"], 5.0)
+        self.assertTrue(c2["guard_hands"])
 
         c3 = imm.compute_daily_new_cap(cash_pct=60.0)
         self.assertEqual(c3["cap_pct"], 20.0)
+        self.assertFalse(c3["guard_hands"])
 
         self.assertEqual(imm.calc_auction_ratio_pct(1.5, 15.0), 10.0)
         self.assertIsNone(imm.calc_auction_ratio_pct(1.0, 0.0))
@@ -480,6 +489,107 @@ class V36UnitTest(unittest.TestCase):
         self.assertFalse(imm.should_push_risk_stop(st, "sz300502", -6.01, step_pct=2.0))
         # -7.58 再多跌超过 2% -> 二次告警
         self.assertTrue(imm.should_push_risk_stop(st, "sz300502", -7.58, step_pct=2.0))
+
+
+    def test_v391_t1_locked_structure_break_never_suggests_sell(self) -> None:
+        from datetime import datetime
+        from unittest.mock import patch
+        import intraday_minute_monitor as imm
+
+        state = {
+            "date": "2026-12-22",
+            "holding_state": {},
+            "structure_locks": {},
+            "last_alert": {},
+        }
+        h = {"tx_code": "sz300461", "name": "田中精机", "stop_pct": -5.0, "opened_date": "2026-12-22", "shares": 800}
+        base = {
+            "trade_date": "2026-12-21",
+            "close": 56.0,
+            "structure": {"lower": 55.0, "upper": 60.0, "phase": "震荡", "rebound": False, "broken": False},
+        }
+        q = {
+            "price": 54.46, "prev_close": 56.0, "open": 55.99, "high": 56.5, "low": 54.05,
+            "pct": -2.75, "vwap": 55.2, "vwap_valid": True, "vwap_dev": -1.34, "vol_hand": 10000.0,
+        }
+        msgs = []
+        with patch.object(imm, "live_event", return_value=("BREAK", "跌破10日低点")), \
+             patch.object(imm, "push_wechat", side_effect=lambda title, body, **kw: msgs.append((title, body)) or True), \
+             patch.object(imm, "save_daily_state"), \
+             patch.object(imm, "log_signal"):
+            imm.check_structure(
+                state, h, base, q, datetime(2026, 12, 22, 14, 15), True,
+                prev_td="2026-12-21", pos_pct=13.1, cash_pct=59.6,
+            )
+        self.assertEqual(len(msgs), 1)
+        self.assertIn("T+1锁定", msgs[0][1])
+        self.assertNotIn("建议防守减仓", msgs[0][1])
+
+    def test_v391_watchlist_freshness_catches_stale_daily_vs_minute_and_bj_time(self) -> None:
+        import sqlite3
+        import tempfile
+        from datetime import datetime
+        from pathlib import Path
+        import intraday_minute_monitor as imm
+
+        with tempfile.TemporaryDirectory() as td:
+            dbp = str(Path(td) / "test.db")
+            with sqlite3.connect(dbp) as conn:
+                conn.execute("CREATE TABLE daily_bars (symbol TEXT, trade_date TEXT, close REAL)")
+                conn.execute("CREATE TABLE minute_bars (symbol TEXT, period TEXT, bar_time TEXT, trade_date TEXT)")
+                conn.execute("INSERT INTO daily_bars VALUES ('000001.SH', '2026-12-21', 3350.0)")
+                conn.execute("INSERT INTO minute_bars VALUES ('300461.SZ', '15m', '2026-12-22 15:00:00', '2026-12-22')")
+            ok, reason = imm.is_watchlist_fresh(
+                "2026-12-21",
+                "2026-12-23",
+                db_path=dbp,
+                now_bj=datetime(2026, 12, 23, 9, 25, tzinfo=imm.BJ_TZ),
+            )
+            self.assertFalse(ok)
+            self.assertIn("日线库落后于分钟线", reason)
+
+    def test_v391_yesterday_review_uses_unified_day_ret_prev_close(self) -> None:
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as td:
+            cdir = Path(td)
+            sm.save_daily_watchlist_snapshot(
+                "2026-12-21",
+                {"items": [{"tx_code": "sz300461", "name": "高开收红样本"}]},
+                cache_dir=cdir,
+            )
+            # 昨收100、今开106、今收103 -> intraday_ret=-2.83%，但全天相对昨收 day_ret=+3.00%
+            lines = sm.build_yesterday_review_block(
+                "2026-12-22",
+                summaries=[{"secid": "0.300461", "name": "高开收红样本", "intraday_ret": -2.83, "day_ret": 3.00}],
+                cache_dir=cdir,
+            )
+            txt = "\n".join(lines)
+            self.assertIn("判对（命中强势 ≥+2%）**：高开收红样本(+3.00%)", txt)
+
+    def test_v391_news_negation_filter_and_wechat_summary(self) -> None:
+        import market_radars as mr
+        self.assertIsNone(mr.classify_news_impact("公司澄清，未收到英伟达砍单通知"))
+        self.assertIsNone(mr.classify_news_impact("美国取消半导体出口限制"))
+        self.assertIsNone(mr.classify_news_impact("央行表示近期没有降息计划"))
+
+        wx = sm.build_wechat_daily_summary(
+            [
+                "### [一、今日速览]",
+                "- 指数与量能：上证 -0.58%",
+                "### [二、我的持仓昨→今复盘]",
+                "- 账户总览：40.4%",
+                "### [五、明日操作总表]",
+                "- 明日新开仓上限：≤5%",
+            ],
+            [{"name": "海汽集团", "intraday_ret": 11.79, "above_vwap_pct": 94.0}],
+            "2026-12-22",
+            "daily_minute_review_2026-12-22.md",
+        )
+        self.assertIn("[一、今日速览]", wx)
+        self.assertIn("[五、明日操作总表]", wx)
+        self.assertIn("海汽集团", wx)
 
 
 if __name__ == "__main__":

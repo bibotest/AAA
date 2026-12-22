@@ -26,7 +26,10 @@ _ROOT_DIR = str(Path(__file__).resolve().parent.parent)
 if _ROOT_DIR not in sys.path:
     sys.path.insert(0, _ROOT_DIR)
 
-from config import DB_PATH
+try:
+    from config import DB_PATH
+except Exception:
+    from pathlib import Path as _P; DB_PATH = str(_P(__file__).resolve().parent.parent / 'ashare_20y.db')
 
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
 SSL_CTX = ssl.create_default_context(cafile=certifi.where())
