@@ -392,8 +392,8 @@ class V36UnitTest(unittest.TestCase):
                 cache_dir=cdir,
             )
             summaries = [
-                {"secid": "0.300461", "name": "田中精机", "intraday_ret": -2.5, "above_vwap_pct": 12.0},
-                {"secid": "1.603069", "name": "海汽集团", "intraday_ret": 6.8, "above_vwap_pct": 92.0},
+                {"secid": "0.300461", "name": "田中精机", "day_ret": -2.5, "intraday_ret": -2.5, "above_vwap_pct": 12.0},
+                {"secid": "1.603069", "name": "海汽集团", "day_ret": 6.8, "intraday_ret": 6.8, "above_vwap_pct": 92.0},
             ]
             ov = {
                 "indices": [{"name": "上证", "close": 3350.0, "pct": -1.24}, {"name": "创业板指", "close": 2200.0, "pct": -3.10}],
