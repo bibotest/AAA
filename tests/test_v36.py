@@ -848,5 +848,42 @@ class V36UnitTest(unittest.TestCase):
             self.assertTrue(by_c["sz300461"]["t1_locked"])
 
 
+
+    def test_v392_etf_daily_sina_fallback_aligns_hfq_factor(self) -> None:
+        import sqlite3
+        import tempfile
+        from pathlib import Path
+        from tools.sync_etf_and_minutes import backfill_lagging_etf_from_sina, init_tables
+
+        with tempfile.TemporaryDirectory() as td:
+            dbp = str(Path(td) / "test.db")
+            conn = sqlite3.connect(dbp)
+            try:
+                init_tables(conn)
+                # 510300.SH 腾讯 hfqday 停在 2026-12-21（后复权收盘 6.000，原始收盘 4.000 -> 复权系数 1.5）
+                conn.execute(
+                    "INSERT INTO etf_daily_bars VALUES ('510300.SH', '沪深300ETF', '2026-12-21', 5.9, 6.1, 5.8, 6.0, 1000)"
+                )
+                conn.commit()
+
+                def _fake_sina(tx: str, datalen: int = 15):
+                    return [
+                        {"trade_date": "2026-12-21", "open": 3.95, "high": 4.05, "low": 3.90, "close": 4.00, "volume": 1000.0},
+                        {"trade_date": "2026-12-22", "open": 4.02, "high": 4.10, "low": 3.98, "close": 4.06, "volume": 1200.0},
+                    ]
+
+                added = backfill_lagging_etf_from_sina(
+                    conn, "sh510300", "510300.SH", "沪深300ETF", "2026-12-22", sina_fetcher=_fake_sina
+                )
+                self.assertEqual(added, 1)
+                row = conn.execute(
+                    "SELECT trade_date, close FROM etf_daily_bars WHERE symbol='510300.SH' AND trade_date='2026-12-22'"
+                ).fetchone()
+                self.assertIsNotNone(row)
+                self.assertAlmostEqual(float(row[1]), 4.06 * 1.5, places=3)
+            finally:
+                conn.close()
+
+
 if __name__ == "__main__":
     unittest.main()

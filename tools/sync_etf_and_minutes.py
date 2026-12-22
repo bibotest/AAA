@@ -154,12 +154,113 @@ def sync_etf_daily(conn: sqlite3.Connection) -> None:
         if rows:
             conn.executemany("INSERT OR REPLACE INTO etf_daily_bars VALUES (?,?,?,?,?,?,?,?)", rows)
             conn.commit()
+
+    # 若单只 ETF 在腾讯 hfqday 滞后于全市场日线或其他 ETF，自动用新浪日线(scale=240)按最近重叠日复权系数兜底补齐
+    ref_dt = ""
+    try:
+        has_d = conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='daily_bars'").fetchone()
+        if has_d:
+            ref_dt = str(conn.execute("SELECT MAX(trade_date) FROM daily_bars").fetchone()[0] or "")
+    except Exception:
+        ref_dt = ""
+    etf_max = str(conn.execute("SELECT MAX(trade_date) FROM etf_daily_bars").fetchone()[0] or "")
+    target_dt = max(ref_dt, etf_max)
+    if target_dt:
+        for tx, sym, name in ETFS:
+            backfill_lagging_etf_from_sina(conn, tx, sym, name, target_dt)
+
     summary = conn.execute(
         "SELECT symbol, name, COUNT(*), MIN(trade_date), MAX(trade_date) FROM etf_daily_bars GROUP BY symbol ORDER BY symbol"
     ).fetchall()
     for row in summary:
         print(f"  [OK] {row[0]} {row[1]}: {row[2]} 根 ({row[3]} ~ {row[4]})", flush=True)
 
+
+
+def _fetch_sina_daily(tx: str, datalen: int = 15) -> list[dict]:
+    url = (
+        "https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/"
+        f"CN_MarketData.getKLineData?symbol={tx}&scale=240&ma=no&datalen={int(datalen)}"
+    )
+    req = urllib.request.Request(url, headers={"User-Agent": UA, "Referer": "https://finance.sina.com.cn/"})
+    with urllib.request.urlopen(req, timeout=12, context=SSL_CTX) as r:
+        data = json.loads(r.read().decode("utf-8"))
+    out = []
+    for item in data or []:
+        dt_str = str(item.get("day") or "").strip()[:10]
+        if len(dt_str) != 10:
+            continue
+        out.append({
+            "trade_date": dt_str,
+            "open": float(item["open"]),
+            "high": float(item["high"]),
+            "low": float(item["low"]),
+            "close": float(item["close"]),
+            "volume": float(item["volume"]),
+        })
+    return out
+
+
+def backfill_lagging_etf_from_sina(
+    conn: sqlite3.Connection,
+    tx: str,
+    sym: str,
+    name: str,
+    target_date: str,
+    *,
+    sina_fetcher=None,
+) -> int:
+    """当某只 ETF 在腾讯 hfqday 落后于 target_date 时，用新浪日线按前一日复权系数对齐补齐。"""
+    cur_max = str(
+        conn.execute("SELECT MAX(trade_date) FROM etf_daily_bars WHERE symbol=?", (sym,)).fetchone()[0] or ""
+    )
+    if not target_date or (cur_max and cur_max >= target_date):
+        return 0
+    fetcher = sina_fetcher or _fetch_sina_daily
+    try:
+        sina_bars = fetcher(tx, 15)
+    except Exception as exc:
+        print(f"  [新浪日线兜底跳过] {sym} {name}: {exc}", flush=True)
+        return 0
+    if not sina_bars:
+        return 0
+
+    existing = {
+        str(r[0]): float(r[1])
+        for r in conn.execute("SELECT trade_date, close FROM etf_daily_bars WHERE symbol=?", (sym,)).fetchall()
+        if r[1] and float(r[1]) > 0
+    }
+    adj_factor = 1.0
+    for b in reversed(sina_bars):
+        d = b["trade_date"]
+        if d in existing and b["close"] > 0:
+            adj_factor = existing[d] / b["close"]
+            break
+
+    to_insert = []
+    for b in sina_bars:
+        d = b["trade_date"]
+        if cur_max and d <= cur_max:
+            continue
+        to_insert.append((
+            sym,
+            name,
+            d,
+            round(b["open"] * adj_factor, 4),
+            round(b["high"] * adj_factor, 4),
+            round(b["low"] * adj_factor, 4),
+            round(b["close"] * adj_factor, 4),
+            b["volume"],
+        ))
+    if not to_insert:
+        return 0
+    conn.executemany("INSERT OR REPLACE INTO etf_daily_bars VALUES (?,?,?,?,?,?,?,?)", to_insert)
+    conn.commit()
+    print(
+        f"  [新浪兜底补齐] {sym} {name}: +{len(to_insert)} 根 (至 {to_insert[-1][2]}, 复权系数={adj_factor:.4f})",
+        flush=True,
+    )
+    return len(to_insert)
 
 def _fetch_sina_minutes(tx: str, scale: int) -> list[dict]:
     url = (
