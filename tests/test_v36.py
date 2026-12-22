@@ -534,11 +534,15 @@ class V36UnitTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as td:
             dbp = str(Path(td) / "test.db")
-            with sqlite3.connect(dbp) as conn:
+            conn = sqlite3.connect(dbp)
+            try:
                 conn.execute("CREATE TABLE daily_bars (symbol TEXT, trade_date TEXT, close REAL)")
                 conn.execute("CREATE TABLE minute_bars (symbol TEXT, period TEXT, bar_time TEXT, trade_date TEXT)")
                 conn.execute("INSERT INTO daily_bars VALUES ('000001.SH', '2026-12-21', 3350.0)")
                 conn.execute("INSERT INTO minute_bars VALUES ('300461.SZ', '15m', '2026-12-22 15:00:00', '2026-12-22')")
+                conn.commit()
+            finally:
+                conn.close()
             ok, reason = imm.is_watchlist_fresh(
                 "2026-12-21",
                 "2026-12-23",
