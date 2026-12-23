@@ -6,7 +6,9 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-BASE_DIR = Path(__file__).resolve().parent
+from aaa_core.paths import ROOT
+
+BASE_DIR = ROOT
 DEFAULT_HISTORY_PATH = BASE_DIR / "position_history.json"
 BJ_TZ = timezone(timedelta(hours=8))
 
@@ -86,6 +88,10 @@ def ensure_today_snapshot_from_config(
     if target_date in hist:
         return False
 
+    prev_date, prev_snap = get_prev_snapshot(target_date, history=hist)
+    prev_pos = (prev_snap.get("positions") or {}) if isinstance(prev_snap, dict) else {}
+    prev_costs = compute_weighted_costs(prev_snap) if isinstance(prev_snap, dict) else {}
+
     pos_shares = pos_shares or {}
     pos_weights = pos_weights or {}
     positions: dict[str, dict[str, Any]] = {}
@@ -96,23 +102,42 @@ def ensure_today_snapshot_from_config(
         sh = int(pos_shares.get(tx) or h.get("shares") or 0)
         if sh <= 0:
             continue
+        p_prev = prev_pos.get(tx) if isinstance(prev_pos, dict) else None
         entry: dict[str, Any] = {
             "name": h.get("name", tx),
             "shares": sh,
             "weight_pct": float(pos_weights.get(tx, h.get("weight_pct", 10.0))),
         }
-        if h.get("opened_date"):
-            entry["opened_date"] = str(h["opened_date"]).strip()
+        opened = h.get("opened_date") or (p_prev.get("opened_date") if isinstance(p_prev, dict) else None)
+        if opened:
+            entry["opened_date"] = str(opened).strip()
+        cost_v = h.get("cost")
+        if not (cost_v and float(cost_v) > 0):
+            if isinstance(p_prev, dict) and float(p_prev.get("cost") or 0) > 0:
+                cost_v = float(p_prev["cost"])
+            elif prev_costs.get(tx, 0.0) > 0:
+                cost_v = prev_costs[tx]
+        if cost_v and float(cost_v) > 0:
+            entry["cost"] = round(float(cost_v), 4)
+        if isinstance(p_prev, dict) and p_prev.get("accounts"):
+            entry["accounts"] = p_prev["accounts"]
         positions[tx] = entry
 
     if not positions and not allow_empty:
         return False
 
-    hist[target_date] = {
+    snap_obj: dict[str, Any] = {
         "source": "auto_config_init",
+        "auto_inherited": True,
+        "confirmed": False,
         "position_pct": round(sum(v["weight_pct"] for v in positions.values()), 2) if positions else 0.0,
         "positions": positions,
     }
+    if prev_date:
+        snap_obj["inherited_from"] = prev_date
+    if isinstance(prev_snap, dict) and prev_snap.get("accounts") and set(positions.keys()) == set(prev_pos.keys()):
+        snap_obj["accounts"] = prev_snap["accounts"]
+    hist[target_date] = snap_obj
     try:
         p.write_text(json.dumps(hist, ensure_ascii=False, indent=2), encoding="utf-8")
         return True
@@ -167,6 +192,8 @@ def build_review_positions(
 
     prev_pos = (prev_snap or {}).get("positions") or {}
     today_pos = (today_snap or {}).get("positions") or {}
+    prev_costs = compute_weighted_costs(prev_snap)
+    today_costs = compute_weighted_costs(today_snap)
 
     if prev_snap is None and not today_pos and today_snap is None:
         # 完全无历史快照文件时的回退行为
@@ -264,7 +291,7 @@ def build_review_positions(
             "end_shares": end_sh,
             "delta_shares": delta_sh,
             "weight_pct": weight_pct,
-            "cost": t_info.get("cost"),
+            "cost": t_info.get("cost") or today_costs.get(tx) or p_info.get("cost") or prev_costs.get(tx),
             "stop_pct": float(c_info.get("stop_pct", p_info.get("stop_pct", default_stop))),
             "rev_t_vwap": float(c_info.get("rev_t_vwap", default_rev)),
             "pos_t_vwap": float(c_info.get("pos_t_vwap", default_pos)),
@@ -274,3 +301,160 @@ def build_review_positions(
         })
 
     return prev_date, rows
+
+
+def _norm_tx(code: str) -> str:
+    s = str(code or "").strip().lower()
+    if "." in s:
+        p, m = s.split(".", 1)
+        if m in ("sh", "sz") and len(p) == 6:
+            return f"{m}{p}"
+    return s
+
+
+def get_latest_snapshot(
+    history: dict[str, dict[str, Any]] | None = None,
+    path: Path | str | None = None,
+) -> tuple[str | None, dict[str, Any] | None]:
+    """返回最新交易日（YYYY-MM-DD）的实盘持仓快照。"""
+    hist = history if history is not None else load_history(path)
+    valid_dates = sorted(
+        d for d in hist.keys()
+        if isinstance(d, str) and len(d) == 10 and d[4] == "-" and d[7] == "-"
+    )
+    if not valid_dates:
+        return None, None
+    d = valid_dates[-1]
+    snap = hist.get(d)
+    return d, (snap if isinstance(snap, dict) else None)
+
+
+def compute_weighted_costs(snap: dict[str, Any] | None) -> dict[str, float]:
+    """按多账户持股股数加权计算每只标的的真实持仓成本（支持 accounts 与 positions）。"""
+    if not isinstance(snap, dict):
+        return {}
+    acc_totals: dict[str, tuple[float, int]] = {}
+    accounts = snap.get("accounts")
+    if isinstance(accounts, dict):
+        for acc in accounts.values():
+            if not isinstance(acc, dict) or not isinstance(acc.get("positions"), dict):
+                continue
+            for sym, info in acc["positions"].items():
+                if not isinstance(info, dict):
+                    continue
+                tx = _norm_tx(sym)
+                sh = int(info.get("shares") or info.get("qty") or 0)
+                co = float(info.get("cost") or 0.0)
+                if sh > 0 and co > 0:
+                    pa, ps = acc_totals.get(tx, (0.0, 0))
+                    acc_totals[tx] = (pa + co * sh, ps + sh)
+    out: dict[str, float] = {
+        tx: round(amt / sh, 4) for tx, (amt, sh) in acc_totals.items() if sh > 0
+    }
+    pos_dict = snap.get("positions")
+    if isinstance(pos_dict, dict):
+        for sym, info in pos_dict.items():
+            if not isinstance(info, dict):
+                continue
+            tx = _norm_tx(sym)
+            if tx not in out:
+                co = float(info.get("cost") or 0.0)
+                if co > 0:
+                    out[tx] = round(co, 4)
+    return out
+
+
+def load_effective_holdings(
+    config_holdings: list[dict[str, Any]] | None = None,
+    pos_shares: dict[str, int] | None = None,
+    pos_weights: dict[str, float] | None = None,
+    path: Path | str | None = None,
+    *,
+    warn: bool = True,
+) -> tuple[list[dict[str, Any]], dict[str, int], dict[str, float], list[str]]:
+    """
+    跨设备持仓单一事实源加载器：
+      1. 存在有效 position_history.json 最新快照时，强制以快照为准（实盘快照 > 过期本地 config.py）；
+      2. 自动继承 config.py 中的个股个性化参数（us_pair / rev_t_gap / rev_t_vwap / pos_t_vwap / stop_pct）；
+      3. 自动按多账户加权计算真实成本 cost 及 -8% 止损触发参考价 cost_stop_8；
+      4. 本地 config.py 与最新实盘快照存在持仓差异时输出明确告警。
+    """
+    cfg_holds = [dict(h) for h in (config_holdings or []) if isinstance(h, dict)]
+    cfg_shares = {_norm_tx(k): int(v) for k, v in (pos_shares or {}).items() if int(v or 0) > 0}
+    cfg_weights = {_norm_tx(k): float(v) for k, v in (pos_weights or {}).items()}
+    cfg_by_code = {_norm_tx(h.get("tx_code", "")): h for h in cfg_holds if h.get("tx_code")}
+
+    warnings: list[str] = []
+    hist, corrupted = _load_history_with_status(path)
+    if corrupted:
+        msg = f"[跨设备持仓告警] {Path(path) if path else DEFAULT_HISTORY_PATH} JSON 损坏，已回退使用 config.py！"
+        warnings.append(msg)
+        if warn:
+            print(msg, flush=True)
+        return cfg_holds, cfg_shares, cfg_weights, warnings
+
+    latest_date, snap = get_latest_snapshot(history=hist)
+    if not snap or not isinstance(snap.get("positions"), dict):
+        return cfg_holds, cfg_shares, cfg_weights, warnings
+
+    snap_pos = snap.get("positions") or {}
+    costs = compute_weighted_costs(snap)
+
+    eff_holdings: list[dict[str, Any]] = []
+    eff_shares: dict[str, int] = {}
+    eff_weights: dict[str, float] = {}
+    snap_active: dict[str, int] = {}
+
+    for raw_tx, info in snap_pos.items():
+        if not isinstance(info, dict):
+            continue
+        tx = _norm_tx(raw_tx)
+        sh = int(info.get("shares") or info.get("qty") or 0)
+        if not tx or sh <= 0:
+            continue
+        snap_active[tx] = sh
+        c_info = cfg_by_code.get(tx) or {}
+        is_etf = tx.startswith(("sh5", "sz1"))
+        cost_val = costs.get(tx)
+        w_pct = float(info.get("weight_pct") or cfg_weights.get(tx) or 10.0)
+
+        merged = dict(c_info)
+        merged.update({
+            "tx_code": tx,
+            "name": str(info.get("name") or c_info.get("name") or tx),
+            "shares": sh,
+            "weight_pct": w_pct,
+            "us_pair": tuple(c_info.get("us_pair") or ()),
+            "rev_t_gap": float(c_info.get("rev_t_gap", 1.8 if is_etf else 3.0)),
+            "rev_t_vwap": float(c_info.get("rev_t_vwap", 1.4 if is_etf else 2.0)),
+            "pos_t_vwap": float(c_info.get("pos_t_vwap", -1.4 if is_etf else -2.0)),
+            "stop_pct": float(c_info.get("stop_pct", -3.0 if is_etf else -5.0)),
+            "snapshot_date": latest_date,
+        })
+        if info.get("opened_date") or c_info.get("opened_date"):
+            merged["opened_date"] = str(info.get("opened_date") or c_info.get("opened_date")).strip()
+        if cost_val and cost_val > 0:
+            merged["cost"] = cost_val
+            merged["cost_stop_8"] = round(cost_val * 0.92, 4)
+        eff_holdings.append(merged)
+        eff_shares[tx] = sh
+        eff_weights[tx] = w_pct
+
+    cfg_active = {tx: int(cfg_shares.get(tx) or h.get("shares") or 0) for tx, h in cfg_by_code.items()}
+    diffs = []
+    for tx in sorted(set(snap_active.keys()) | set(cfg_active.keys())):
+        s_sh = snap_active.get(tx, 0)
+        c_sh = cfg_active.get(tx, 0)
+        if s_sh != c_sh:
+            diffs.append(f"{tx}(快照={s_sh} vs config={c_sh})")
+    if diffs:
+        msg = (
+            f"[跨设备持仓一致性告警] 本地 config.py 与最新实盘快照({latest_date})存在差异: "
+            + ", ".join(diffs)
+            + "；已自动以 position_history.json 为准。"
+        )
+        warnings.append(msg)
+        if warn:
+            print(msg, flush=True)
+
+    return eff_holdings, eff_shares, eff_weights, warnings

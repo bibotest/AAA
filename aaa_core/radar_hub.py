@@ -28,15 +28,17 @@ from typing import Any
 
 import certifi
 
+from aaa_core.paths import ROOT
+
 try:
-    from market_radars import _fetch_cls_raw, _fetch_jin10_raw, classify_news_impact
+    from aaa_core.market_radars import _fetch_cls_raw, _fetch_jin10_raw, classify_news_impact
 except Exception:
     _fetch_cls_raw = None
     _fetch_jin10_raw = None
     classify_news_impact = None
 
 try:
-    from sector_radar import NOISE_BOARD_KEYWORDS as _BASE_NOISE_KEYWORDS
+    from aaa_core.sector_radar import NOISE_BOARD_KEYWORDS as _BASE_NOISE_KEYWORDS
 except Exception:
     _BASE_NOISE_KEYWORDS = (
         "昨日", "连板", "涨停", "融资", "融券", "深股通", "沪股通", "富时", "标普",
@@ -82,7 +84,7 @@ SINA_724_URL = (
     "?page=1&page_size={pz}&zhibo_id=152&tag_id=0&dire=f&dpc=1&pagesize={pz}"
 )
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+BASE_DIR = str(ROOT)
 DEFAULT_CONFIG_PATH = os.path.join(BASE_DIR, "radar_sources.json")
 
 

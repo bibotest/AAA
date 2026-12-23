@@ -13,7 +13,7 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
-from position_history import DEFAULT_HISTORY_PATH, _load_history_with_status
+from aaa_core.position_history import DEFAULT_HISTORY_PATH, _load_history_with_status
 
 
 def load_module_from_file(py_path: Path) -> Any:
@@ -96,7 +96,10 @@ def backfill_snapshot_from_config_file(
 def main() -> None:
     parser = argparse.ArgumentParser(description="从 config.py.bak 自动补建历史持仓参考快照")
     parser.add_argument("--date", default="2026-12-21", help="补建快照日期 YYYY-MM-DD（默认 2026-12-21）")
-    parser.add_argument("--from-config", default=str(BASE_DIR / "config.py.bak"), help="旧配置文件路径")
+    backup = BASE_DIR / "backups" / "config.py.bak"
+    if not backup.is_file():
+        backup = BASE_DIR / "config.py.bak"
+    parser.add_argument("--from-config", default=str(backup), help="旧配置文件路径")
     parser.add_argument("--history", default=str(DEFAULT_HISTORY_PATH), help="position_history.json 路径")
     parser.add_argument("--force", action="store_true", help="覆盖已存在的同日期快照")
     args = parser.parse_args()

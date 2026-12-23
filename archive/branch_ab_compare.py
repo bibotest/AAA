@@ -30,7 +30,7 @@ import certifi
 import pandas as pd
 
 from config import DB_PATH, SERVERCHAN_KEY
-from sentiment_pool import fetch_market_sentiment
+from aaa_core.sentiment_pool import fetch_market_sentiment
 
 BJ_TZ = timezone(timedelta(hours=8))
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"

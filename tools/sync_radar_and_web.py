@@ -30,8 +30,8 @@ REPO_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if REPO_DIR not in sys.path:
     sys.path.insert(0, REPO_DIR)
 
-from intraday_chart_data import fetch_kline_orderflow, prefetch_static_charts  # noqa: E402
-from radar_hub import (  # noqa: E402
+from aaa_core.intraday_chart_data import fetch_kline_orderflow, prefetch_static_charts  # noqa: E402
+from aaa_core.radar_hub import (  # noqa: E402
     backfill_sector_calendar,
     fetch_all_news_sources,
     fetch_em_concept_boards,
@@ -41,7 +41,7 @@ from radar_hub import (  # noqa: E402
     save_sector_ranks,
     update_sector_holdings_map,
 )
-from web_dashboard_builder import build_and_save_dashboard, collect_local_review_context  # noqa: E402
+from aaa_core.web_dashboard_builder import build_and_save_dashboard, collect_local_review_context  # noqa: E402
 
 BJ_TZ = timezone(timedelta(hours=8))
 
@@ -182,6 +182,13 @@ def run_sync(
         print(f"[3/4] 预载 {len(targets)} 只核心标的的分时/K线与红买绿卖数据...", flush=True)
         charts_data = prefetch_static_charts(targets, periods=("60s", "15m", "60m", "day"))
         print(f"  [OK] 已预载 {len(charts_data)} 只标的图表数据", flush=True)
+
+    # 3.5) 增量更新双轨前瞻（F8-A 模拟账户 & D 强趋势观察池）
+    try:
+        from forward_f8a_engine import step_dual_track_forward
+        step_dual_track_forward(db_path, REPO_DIR, quiet=False)
+    except Exception as exc:
+        print(f"  [WARN] 双轨前瞻更新跳过：{exc}", flush=True)
 
     # 4) 生成网页复盘台
     print("[4/4] 生成本地网页复盘台 review_dashboard.html ...", flush=True)

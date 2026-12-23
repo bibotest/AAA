@@ -35,10 +35,54 @@ from datetime import datetime, timedelta, timezone
 
 import certifi
 import config as cfg
+from aaa_core.paths import runtime_path, state_path
+from aaa_core.market_close import cached_close
+from aaa_core.push_layout import mobile_markdown, dual_track_lines, market_lines, broad_lines
 from config import DB_PATH, HOLDINGS, JOURNAL_PATH, SECTORS, SERVERCHAN_KEY, WATCHLIST_PATH
-from lot_sizing import calc_buy_plan, calc_sell_plan, estimate_account_yuan
+
+
+def sync_holdings_from_history(warn: bool = True, history_path: str | None = None) -> list[dict]:
+    """启动时以 DB_PATH 同目录的 position_history.json 最新实盘快照为准，避免离线测试误读实盘持仓。"""
+    global HOLDINGS
+    if not history_path and HOLDINGS is not getattr(cfg, "HOLDINGS", HOLDINGS):
+        return HOLDINGS
+    try:
+        if history_path:
+            hist_p = history_path
+        else:
+            if not DB_PATH or str(DB_PATH) == ":memory:":
+                return HOLDINGS
+            hist_p = os.path.join(os.path.dirname(os.path.abspath(str(DB_PATH))), "position_history.json")
+        if not os.path.exists(hist_p):
+            return HOLDINGS
+        from aaa_core.position_history import (
+            _load_history_with_status as _load_hist_st,
+            get_latest_snapshot as _get_latest_snap,
+            load_effective_holdings as _load_eff_holdings,
+        )
+        _hist_obj, _hist_bad = _load_hist_st(hist_p)
+        _latest_dt, _latest_snap = (None, None) if _hist_bad else _get_latest_snap(history=_hist_obj)
+        if _latest_snap is not None and isinstance(_latest_snap.get("positions"), dict):
+            _eff_h, _eff_sh, _eff_wt, _ = _load_eff_holdings(
+                HOLDINGS,
+                getattr(cfg, "POSITION_SHARES", None),
+                getattr(cfg, "POSITION_WEIGHTS", None),
+                path=hist_p,
+                warn=warn,
+            )
+            HOLDINGS = _eff_h
+            cfg.HOLDINGS = _eff_h
+            cfg.POSITION_SHARES = _eff_sh
+            cfg.POSITION_WEIGHTS = _eff_wt
+    except Exception as _sync_exc:
+        if warn:
+            print(f"[跨设备持仓同步降级] {_sync_exc}", flush=True)
+    return HOLDINGS
+
+
+from aaa_core.lot_sizing import calc_buy_plan, calc_sell_plan, estimate_account_yuan
 try:
-    from chi_pool import format_chi_auction_block, format_chi_badge, format_chi_detail, get_chi_map, get_chi_stocks
+    from aaa_core.chi_pool import format_chi_auction_block, format_chi_badge, format_chi_detail, get_chi_map, get_chi_stocks
 except Exception:
     get_chi_stocks = lambda: []
     get_chi_map = lambda: {}
@@ -46,7 +90,7 @@ except Exception:
     format_chi_detail = lambda code, chi_map=None: ''
     format_chi_auction_block = lambda quotes, snap=None, fn=None: ''
 from nga_wolf_monitor import poll_wolf_updates
-from sector_radar import (
+from aaa_core.sector_radar import (
     detect_sector_anomalies,
     fetch_board_constituents,
     fetch_top_sectors,
@@ -54,7 +98,7 @@ from sector_radar import (
     load_low_pos_ma55_map,
     pick_board_leaders,
 )
-from global_strong_radar import (
+from aaa_core.global_strong_radar import (
     detect_global_strong_signals,
     fetch_lbc_benchmark_leaders,
     fetch_market_rank_snapshot,
@@ -62,23 +106,26 @@ from global_strong_radar import (
     format_lbc_benchmark_alert,
 )
 from sync_daily_minutes import run_daily_minute_review
-from market_radars import (
+from aaa_core.market_radars import (
     NATIONAL_TEAM_ETFS,
     evaluate_national_team_radar,
     fetch_cls_keyword_news,
-    fetch_jin10_keyword_news,
+    fetch_us_overnight,
     format_overnight_news_block,
     fetch_nga_author_updates,
     load_etf_20d_avg_amount_yi,
     scan_overnight_major_news,
 )
-from rebound import BAR_ENDS, DIP_END_HM, OPEN_DIP_PCT, VOLUME_MULTIPLE, WEAK_DIP_PCT, current_baseline, live_event, live_levels
-from sentiment_pool import fetch_market_sentiment
+from aaa_core.rebound import BAR_ENDS, DIP_END_HM, OPEN_DIP_PCT, VOLUME_MULTIPLE, WEAK_DIP_PCT, current_baseline, live_event, live_levels
+from aaa_core.sentiment_pool import fetch_market_sentiment
 from trend_model_lab import classify_four_states, get_core_trend_snapshot
 
 BJ_TZ = timezone(timedelta(hours=8))
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 PID_FILE = os.path.join(BASE_DIR, "intraday_monitor.pid")
+# 仅重定向原模板的默认路径，保留私人配置指定的其他位置。
+if Path(JOURNAL_PATH) in (Path(BASE_DIR) / "signal_journal.csv", Path(BASE_DIR) / "runtime/logs/signal_journal.csv"):
+    JOURNAL_PATH = str(runtime_path(BASE_DIR, "logs", "signal_journal.csv"))
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
 SSL_CTX = ssl.create_default_context(cafile=certifi.where())
 POLL_SECONDS = 60
@@ -227,7 +274,7 @@ def acquire_single_instance_lock() -> bool:
 
 
 def state_file_for_date(date_str: str) -> str:
-    return os.path.join(BASE_DIR, f"intraday_state_{date_str}.json")
+    return str(state_path(BASE_DIR, date_str))
 
 
 BROAD_INDEX_CODES = ("sh588000", "sz159952", "sh512100", "sh510300")
@@ -448,6 +495,7 @@ def save_daily_state(state: dict) -> None:
     path = state_file_for_date(state["date"])
     tmp = path + ".tmp"
     try:
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(state, f, ensure_ascii=False, indent=2)
         os.replace(tmp, path)
@@ -456,6 +504,7 @@ def save_daily_state(state: dict) -> None:
 
 
 def log_signal(sig_type: str, code: str, name: str, price: float, vwap: float, pct: float, note: str) -> None:
+    Path(JOURNAL_PATH).parent.mkdir(parents=True, exist_ok=True)
     new_file = not os.path.exists(JOURNAL_PATH)
     now = datetime.now(BJ_TZ)
     with open(JOURNAL_PATH, "a", newline="", encoding="utf-8-sig") as f:
@@ -502,7 +551,7 @@ def expected_prev_trade_date_bj(
 ) -> str:
     """基于北京时间 + 自动拉取的中国 A 股法定节假日日历，精确计算 today_str 之前最近一个 A 股交易日。"""
     try:
-        from trade_calendar import prev_ashare_trading_day
+        from aaa_core.trade_calendar import prev_ashare_trading_day
         return prev_ashare_trading_day(today_str, cache_dir=cache_dir, allow_network=allow_network)
     except Exception:
         d = datetime.strptime(today_str, "%Y-%m-%d").date()
@@ -771,6 +820,7 @@ def push_wechat(
     archive: bool = True,
 ) -> bool:
     """带重试、全量归档与严格状态返回：仅推送成功返回 True，失败不误触发冷却或已发送标记。"""
+    content = mobile_markdown(content)
     if not SERVERCHAN_KEY or "填入你" in SERVERCHAN_KEY:
         print(f"[未配置SendKey] {title}\n{content}\n", flush=True)
         if archive:
@@ -918,7 +968,7 @@ def is_holding_t1_locked(
     if opened and str(opened).strip() == today_str:
         return True, 0
     try:
-        from position_history import get_sellable_shares, load_history
+        from aaa_core.position_history import get_sellable_shares, load_history
         hist = history if history is not None else load_history()
         sellable = get_sellable_shares(
             code, today_str, config_shares=cfg_sh, opened_date=opened, history=hist
@@ -1033,31 +1083,42 @@ def normalize_quote_vol_vwap(
     return vol_hand, vwap, False
 
 
-def fetch_a_quotes(tx_codes: list[str]) -> dict[str, dict]:
-    uniq = list(dict.fromkeys(tx_codes))
-    if not uniq:
+def _fetch_a_quotes_sina(codes: list[str]) -> dict[str, dict]:
+    if not codes:
         return {}
-    req = urllib.request.Request(f"https://qt.gtimg.cn/q={','.join(uniq)}", headers={"User-Agent": UA})
+    out: dict[str, dict] = {}
+    req = urllib.request.Request(
+        f"https://hq.sinajs.cn/list={','.join(codes)}",
+        headers={"User-Agent": UA, "Referer": "https://finance.sina.com.cn/"},
+    )
     with urllib.request.urlopen(req, timeout=8, context=SSL_CTX) as r:
         raw = r.read().decode("gbk", errors="ignore")
-    out = {}
     for line in raw.strip().splitlines():
-        if "=" not in line or "~" not in line:
+        if "=" not in line or '"' not in line:
             continue
-        code = line.split("=")[0].replace("v_", "").strip()
-        parts = line.split('"')[1].split("~")
-        if len(parts) < 38:
+        code = line.split("=", 1)[0].replace("var hq_str_", "").strip()
+        body = line.split('"', 2)[1]
+        if not body:
             continue
-        prev_close = float(parts[4] or 0)
+        parts = body.split(",")
+        if len(parts) < 32:
+            continue
+        prev_close = float(parts[2] or 0)
         if prev_close <= 0:
             continue
-        price = float(parts[3] or 0) or float(parts[9] or 0)
+        price = float(parts[3] or 0) or float(parts[1] or 0)
         if price <= 0:
             continue
-        open_p, raw_vol, amt_wan = float(parts[5] or 0), float(parts[6] or 0), float(parts[37] or 0)
-        high_p, low_p = float(parts[33] or price), float(parts[34] or price)
-        quote_dt = str(parts[30] or "")[:8]  # YYYYMMDD
-        vol_hand, vwap, vwap_valid = normalize_quote_vol_vwap(code, raw_vol, amt_wan, low_p, high_p)
+        open_p = float(parts[1] or 0)
+        high_p = float(parts[4] or price)
+        low_p = float(parts[5] or price)
+        vol_share = float(parts[8] or 0)
+        amt_yuan = float(parts[9] or 0)
+        amt_wan = amt_yuan / 10000.0
+        vol_hand_raw = vol_share / 100.0
+        quote_dt = str(parts[30] or "").replace("-", "")[:8]
+        quote_tm = str(parts[31] or "").replace(":", "")[:6]
+        vol_hand, vwap, vwap_valid = normalize_quote_vol_vwap(code, vol_hand_raw, amt_wan, low_p, high_p)
         out[code] = {
             "price": price,
             "prev_close": prev_close,
@@ -1065,7 +1126,7 @@ def fetch_a_quotes(tx_codes: list[str]) -> dict[str, dict]:
             "high": high_p,
             "low": low_p,
             "quote_date": quote_dt,
-            "quote_time": str(parts[30] or "")[8:14],
+            "quote_time": quote_tm,
             "vol_hand": vol_hand,
             "vwap": vwap if vwap_valid else price,
             "vwap_valid": vwap_valid,
@@ -1077,21 +1138,60 @@ def fetch_a_quotes(tx_codes: list[str]) -> dict[str, dict]:
     return out
 
 
-def fetch_us_overnight() -> dict[str, float]:
-    us_map = {"NVDA": "usNVDA", "COHR": "usCOHR", "SOXX": "usSOXX", "QQQ": "usQQQ"}
-    req = urllib.request.Request(f"https://qt.gtimg.cn/q={','.join(us_map.values())}", headers={"User-Agent": UA})
-    res = {}
+def fetch_a_quotes(tx_codes: list[str]) -> dict[str, dict]:
+    uniq = list(dict.fromkeys(tx_codes))
+    if not uniq:
+        return {}
+    out: dict[str, dict] = {}
+    first_err: Exception | None = None
     try:
+        req = urllib.request.Request(f"https://qt.gtimg.cn/q={','.join(uniq)}", headers={"User-Agent": UA})
         with urllib.request.urlopen(req, timeout=8, context=SSL_CTX) as r:
             raw = r.read().decode("gbk", errors="ignore")
         for line in raw.strip().splitlines():
-            if "=" in line and "~" in line:
-                parts = line.split('"')[1].split("~")
-                if len(parts) > 32:
-                    res[parts[2].split(".")[0].upper()] = float(parts[32] or 0.0)
-    except Exception:
-        pass
-    return res
+            if "=" not in line or "~" not in line:
+                continue
+            code = line.split("=")[0].replace("v_", "").strip()
+            parts = line.split('"')[1].split("~")
+            if len(parts) < 38:
+                continue
+            prev_close = float(parts[4] or 0)
+            if prev_close <= 0:
+                continue
+            price = float(parts[3] or 0) or float(parts[9] or 0)
+            if price <= 0:
+                continue
+            open_p, raw_vol, amt_wan = float(parts[5] or 0), float(parts[6] or 0), float(parts[37] or 0)
+            high_p, low_p = float(parts[33] or price), float(parts[34] or price)
+            quote_dt = str(parts[30] or "")[:8]  # YYYYMMDD
+            vol_hand, vwap, vwap_valid = normalize_quote_vol_vwap(code, raw_vol, amt_wan, low_p, high_p)
+            out[code] = {
+                "price": price,
+                "prev_close": prev_close,
+                "open": open_p,
+                "high": high_p,
+                "low": low_p,
+                "quote_date": quote_dt,
+                "quote_time": str(parts[30] or "")[8:14],
+                "vol_hand": vol_hand,
+                "vwap": vwap if vwap_valid else price,
+                "vwap_valid": vwap_valid,
+                "amt_yi": amt_wan / 10000.0,
+                "pct": (price / prev_close - 1.0) * 100.0,
+                "gap_pct": (open_p / prev_close - 1.0) * 100.0 if open_p > 0 else (price / prev_close - 1.0) * 100.0,
+                "vwap_dev": (price / vwap - 1.0) * 100.0 if vwap_valid else 0.0,
+            }
+    except Exception as exc:
+        first_err = exc
+
+    missing = [c for c in uniq if c not in out]
+    if missing:
+        try:
+            out.update(_fetch_a_quotes_sina(missing))
+        except Exception:
+            if first_err is not None and not out:
+                raise first_err
+    return out
 
 
 def update_5m_momentum(code: str, pct: float, now_ts: float) -> float:
@@ -1175,8 +1275,16 @@ def premarket_report(today: str, baselines: dict, *, preview: bool) -> tuple[str
         f"**行情截至 {day or '未知'} 收盘**｜总仓位约 **{total_pos:.0f}%** / 现金 **{cash_pct:.0f}%**",
         market,
     ]
+    if day:
+        overview = cached_close(Path(BASE_DIR) / "minute_cache", day)
+        if overview:
+            sections.append("\n".join(market_lines(overview)))
+        if day == data.get("generated_date"):
+            sections.append("\n".join(broad_lines(data.get("holding_trend_map") or {})))
     if fresh:
-        seal = data.get('seal_rate')
+        seal = data.get("seal_rate")
+        if seal is not None:
+            sections.append(f"前日封板率　{float(seal):.1f}%")
         pre_notes = []
         sc_cnt = data.get('scanned_count')
         if isinstance(sc_cnt, int) and sc_cnt < 4500:
@@ -1206,7 +1314,13 @@ def premarket_report(today: str, baselines: dict, *, preview: bool) -> tuple[str
             f"常规正T条件满足（单次5%~8%）" if s.get('allow_pos_t') else
             f"普通正T暂停（深跌≤{WEAK_DIP_PCT:.1f}%企稳才发≤5%观察）"
         )
-        sections.append(f"**{h['name']}**（约{pw:.0f}%仓）｜{box['phase']}\n\n{prices}\n\n{action}｜日跌幅风控线 {h['stop_pct']:.1f}%")
+        sections.append("\n".join([
+            f"#### {h['name']}　仓位约 {pw:.0f}%",
+            f"- {box['phase']}",
+            *["- " + x for x in prices.split("｜")],
+            f"- 日跌幅风控线 {h['stop_pct']:.1f}%",
+            f"- {action}",
+        ]))
     sections.append('### 观察池 · 等待开盘准入')
     if not fresh:
         sections.append('清单缺失或未与昨收基线对齐，不展示旧候选。')
@@ -1215,12 +1329,14 @@ def premarket_report(today: str, baselines: dict, *, preview: bool) -> tuple[str
     else:
         for item in data['items']:
             sections.append(f"**{item['name']}**（{item['tx_code']}）｜{item.get('tier_label', '观察')} · {item.get('tag', '')}")
+    if day:
+        sections.append("\n".join(dual_track_lines(day, BASE_DIR)))
     sections += ['### 今日提醒',
                  '09:25–09:35 核对竞价和开盘准入；11:30 午评；14:40 尾盘风险。',
                  f'09:30–{DIP_END_HM // 100:02d}:{DIP_END_HM % 100:02d}：B反候选跌幅 ≤ {OPEN_DIP_PCT:.1f}% 发模拟观察（限≤5%）；未站上MA5标的在14:00前深跌 ≤ {WEAK_DIP_PCT:.1f}% 且企稳时才发轻仓观察。',
                  f'持仓下破10日低点不等放量，暂停同标的低吸和新开仓；15分钟节点同刻量比 ≥ {VOLUME_MULTIPLE:g} 倍时升级。',
                  '仅作监控和策略验证，不自动交易。盘前价位按上次收盘折算，以开盘后更新为准。']
-    return title, '\n\n'.join(sections)
+    return title, mobile_markdown("\n\n".join(sections))
 
 
 def compute_daily_new_cap(
@@ -1349,7 +1465,7 @@ def send_premarket(today: str, baselines: dict, *, preview: bool = False, daily_
             save_daily_state(daily_state)
         news_block = format_overnight_news_block(ov)
         if news_block:
-            body = news_block + "\n\n" + body
+            body = body.replace("### 今日提醒", news_block + "\n\n### 今日提醒", 1) if "### 今日提醒" in body else body + "\n\n" + news_block
     except Exception:
         pass
     return push_wechat(title, body, retries=0 if preview else 2)
@@ -1586,9 +1702,11 @@ def run_monitor_loop() -> None:
                 [h["tx_code"] for h in HOLDINGS] + [w["tx_code"] for w in (watchlist or [])]
             )
             lines = [
-                f"**今日仓位纪律**：**{cap_info['label']}**（{cap_info['reason']}）",
+                f"### 竞价 · 新开仓参考 ≤{cap_info['cap_pct']:g}%",
+                f"- {cap_info['label']}",
+                f"- {cap_info['reason']}",
                 f"**隔夜美股**：" + (" / ".join(f"{k} {v:+.2f}%" for k, v in us_cache.items()) or "暂无"),
-                f"**账户仓位**：总持仓约 **{total_pos:.0f}%** / 现金约 **{cash_pct:.0f}%**",
+                f"**账户**　持仓 {total_pos:.0f}%　现金 {cash_pct:.0f}%",
                 f"**短线情绪**：{auc_sentiment.get('summary_line', '未知') if auc_sentiment.get('available') else '情绪数据暂未就绪（未知）'}",
                 "\n### 一、固定持仓 09:30 防守与操作（MA55多周期 + 竞价占昨比）",
             ]
@@ -1644,9 +1762,14 @@ def run_monitor_loop() -> None:
                         adv = "**多头低开 -> 看承接轻仓正T（5%~8%，服从风控）**"
                     else:
                         adv = f"平开/小波动 -> 沿分时均价观察（当前 {pw:.0f}% 仓）"
-                lines.append(
-                    f"- **{h['name']}**（{pw:.0f}%仓｜`{t_state}`{ma_note}）：开盘 {q['open']:.3f}（{gap:+.2f}%{auc_txt}）｜{traj}\n  操作：{adv}"
-                )
+                lines.extend([
+                    f"\n#### {h['name']}　仓位 {pw:.0f}%",
+                    f"- 开盘 {q['open']:.3f}（{gap:+.2f}%）",
+                    f"- {traj}",
+                    f"- MA55　{t_state}",
+                    *["- " + x for x in (ma_note + auc_txt).split("｜") if x],
+                    f"- 操作　{adv}",
+                ])
 
             lines.append("\n### 二、实盘观察池 09:30 分层作战表（可做 / 只盯 / 放弃）")
             if not watchlist or not wl_fresh:
@@ -1667,8 +1790,15 @@ def run_monitor_loop() -> None:
                     gap, traj = q["gap_pct"], describe_auction(auction_snap.get(code, {}), q["gap_pct"])
                     auc_r = calc_auction_ratio_pct(q.get("amt_yi"), prev_amt_map.get(code))
                     auc_txt = f"｜竞价占昨 {auc_r:.1f}%" if auc_r is not None else ""
-                    guard_tag = "｜⚠️管住手·轻仓试错" if cap_info.get("guard_hands") else ""
-                    row = f"- **{w['name']}**{chi_tag}（{tier_lbl}｜{pos_s}）：开盘 {q['open']:.2f}（{gap:+.2f}%{auc_txt}）｜{traj}｜判定：**{final_st}**{guard_tag}"
+                    if cap_info["guard_hands"]:
+                        pos_s = f"防守日总额度参考 ≤{cap_info['cap_pct']:g}%"
+                    row = "\n".join([
+                        f"\n#### {w['name']}{chi_tag}　{gap:+.2f}%",
+                        f"- {tier_lbl}",
+                        f"- 开盘 {q['open']:.2f}{auc_txt}",
+                        f"- {traj}",
+                        f"- {pos_s}" if final_st == "ALLOW_BUY" else f"- 状态　{final_st}",
+                    ])
                     if final_st == "ALLOW_BUY":
                         grp_do.append(row)
                     elif final_st in ("DROPPED", "CANCELLED", "REJECTED", "SKIP_HIGH", "SKIP_LOW"):
@@ -1708,7 +1838,11 @@ def run_monitor_loop() -> None:
 
         now_ts = time.time()
         sentiment = fetch_market_sentiment(today_str, cache_ttl=180)
-        sent_note = f"\n\n> 短线情绪：{sentiment['summary_line']}" if sentiment.get("available") else ""
+        sent_note = ""
+        if sentiment.get("available"):
+            sent_note = "\n\n#### 短线情绪\n\n" + "\n".join(
+                "- " + part for part in sentiment["summary_line"].split("｜") if part
+            )
         delta5_map = {code: update_5m_momentum(code, q["pct"], now_ts) for code, q in quotes.items()}
 
         # 雷达 1：国家队宽基 ETF 盘中放量监测
@@ -1745,7 +1879,7 @@ def run_monitor_loop() -> None:
                     imp = h.get("impact") or {}
                     tag = imp.get("tag") or f"（{'/'.join(h.get('keywords') or [])}）"
                     adv = f"\n  - 解读：{imp['advice']}" if imp.get("advice") else ""
-                    rows.append(f"- {tag} `[{h.get('source', '快讯')} {h['time']}]` {h['text']}{adv}")
+                    rows.append(f"#### {tag}\n\n{h.get('source', '快讯')}　{h['time']}\n\n{h['text']}{adv}")
                 push_wechat(n_title, "\n\n".join(rows))
 
         # 雷达 3：狼大 NGA 盘中发言监控（每 60 秒轮询，自动维护访客 Cookie，免弹窗零配置）
@@ -1947,16 +2081,21 @@ def run_monitor_loop() -> None:
                 st = live_trend_state.get(code) or wl_trend_map.get(code) or {}
                 pw = pos_weights.get(code, 0.0)
                 risk_tag = '｜当日风控锁定' if blocked(daily_state, code) else ''
-                h_lines.append(
-                    f"- **{h['name']}**（{pw:.0f}%仓）：{q['price']:.3f}（{q['pct']:+.2f}%）｜均价偏离 {q['vwap_dev']:+.2f}%｜MA55：`{st.get('state', '未知')}`{risk_tag}"
-                )
+                h_lines.extend([
+                    f"\n#### {h['name']}　{q['pct']:+.2f}%",
+                    f"- 现价 {q['price']:.3f}　仓位 {pw:.0f}%",
+                    f"- 均价偏离 {q['vwap_dev']:+.2f}%",
+                    f"- MA55　{st.get('state', '未知')}",
+                ])
+                if risk_tag:
+                    h_lines.append("- **当日风控锁定**")
             body = "\n".join([
-                f"**国家队宽基雷达**：{nt_radar['summary']}",
+                f"**宽基 ETF 量能**　{nt_radar['summary']}",
                 f"**短线情绪**：{sentiment['summary_line']}",
                 "\n### 固定持仓午盘体检",
                 "\n".join(h_lines),
             ])
-            if push_wechat(f"11:30午间复盘 V3.5.2 ({today_str})", body):
+            if push_wechat(f"11:30 午间持仓复盘 · {today_str[5:]}", body):
                 daily_state["midday_sent"] = True
                 save_daily_state(daily_state)
 
@@ -1977,21 +2116,24 @@ def run_monitor_loop() -> None:
                     if (not st.get("allow_pos_t", False) and q["pct"] < 0)
                     else "按现仓持有/收盘等日线确认"
                 )
-                h_lines.append(
-                    f"- **{h['name']}**（{pw:.0f}%仓）：{q['price']:.3f}（{q['pct']:+.2f}%）｜`{t_state}` {risk_tag}｜尾盘建议：{adv}"
-                )
+                h_lines.extend([
+                    f"\n#### {h['name']}　{q['pct']:+.2f}%",
+                    f"- 现价 {q['price']:.3f}　仓位 {pw:.0f}%",
+                    f"- MA55　{t_state}",
+                    f"- 尾盘　**{adv}**",
+                ])
             body = "\n".join([
                 f"**账户总仓位**：约 **{total_pos:.0f}%** / 现金约 **{cash_pct:.0f}%**",
-                f"**国家队宽基雷达**：{nt_radar['summary']}",
+                f"**宽基 ETF 量能**　{nt_radar['summary']}",
                 f"**短线情绪**：{sentiment['summary_line']}",
-                "\n### 14:40 尾盘隔夜风控评估（附观察池尾盘确认）",
+                "\n### 14:40 尾盘风险",
                 "\n".join(h_lines),
                 "\n".join(
                     f"- **观察池尾盘确认 · {w['name']}**：现价 {quotes[w['tx_code']]['price']:.2f}（{quotes[w['tx_code']]['pct']:+.2f}%）｜日内低点 {quotes[w['tx_code']]['low']:.2f}（{'守住防守线' if quotes[w['tx_code']]['price'] >= quotes[w['tx_code']]['low'] * 1.003 else '逼近日低慎买'}）"
                     for w in watchlist if w["tx_code"] in quotes and daily_state["watch_state"].get(w["tx_code"]) == "ALLOW_BUY"
                 ),
             ])
-            if push_wechat(f"14:40尾盘隔夜风控评估 V3.5.2 ({today_str})", body):
+            if push_wechat(f"14:40 尾盘风险与隔夜持仓 · {today_str[5:]}", body):
                 daily_state["preclose_sent"] = True
                 save_daily_state(daily_state)
 
@@ -2023,7 +2165,7 @@ def run_monitor_loop() -> None:
         except Exception:
             _pos_shares_live = {}
         try:
-            from position_history import get_sellable_shares as _get_sellable_shares
+            from aaa_core.position_history import get_sellable_shares as _get_sellable_shares
         except Exception:
             _get_sellable_shares = None
         for h in HOLDINGS:
@@ -2237,18 +2379,18 @@ def run_monitor_loop() -> None:
                 quota_full = rem_cash < 3.0
                 if quota_full:
                     budget_note = (
-                        f"【观察/换仓参考｜已达参考上限 {daily_cap:.0f}%】今日参考新开额度已满（不再累加虚拟仓位）；"
-                        f"若盘中转强或确定性极高，可考虑卖出/反T当前弱势旧仓腾挪换仓{swap_tail}"
-                    )
-                elif guard_hands:
-                    budget_note = (
-                        f"【⚠️管住手·防守参考≤{eff_step:.0f}%】已按防守日降档（今日参考余量 {rem_cash:.0f}% / 上限 {daily_cap:.0f}%；"
-                        f"若盘中冰点转强/确定性高，可动态加配或卖弱换强{swap_tail}｜浮亏超-8%禁加仓/-12%硬止血）"
+                        f"观察或换仓，已达参考上限 {daily_cap:.0f}%\n"
+                        "- 暂不增加模拟额度，转强后再评估换仓。"
                     )
                 else:
+                    mode = "防守参考" if guard_hands else "参考"
                     budget_note = (
-                        f"建议参考仓位 ≤{eff_step:.0f}%（今日参考余量 {rem_cash:.0f}% / 上限 {daily_cap:.0f}%｜浮亏超-8%禁加仓/-12%硬止血）"
+                        f"{mode} ≤{eff_step:.0f}%\n"
+                        f"- 参考余量 {rem_cash:.0f}%　上限 {daily_cap:.0f}%\n"
+                        "- 浮亏超 8% 禁加仓，12% 止血参考"
                     )
+                if guard_hands or quota_full:
+                    budget_note += "\n- 转强时可评估卖弱换强" + swap_tail
                 pb_title_act = "观察/换仓" if quota_full else "低吸买入"
                 bk_title_act = "观察/换仓" if quota_full else "点火买入"
                 _wl_defense_block = (daily_state.get("market_regime") == "DEFENSE") or is_broad_market_broken(daily_state)[0]
@@ -2346,6 +2488,7 @@ def run_monitor_loop() -> None:
 
 
 def main() -> None:
+    sync_holdings_from_history(warn=True)
     if '--premarket-once' in sys.argv:
         today = datetime.now(BJ_TZ).date().isoformat()
         ensure_etf_minutes_synced(DB_PATH)

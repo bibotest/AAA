@@ -40,6 +40,101 @@ PERIOD_TO_KLT = {
     "month": 103,
 }
 
+TX_MKLINE_URL = "https://ifzq.gtimg.cn/appstock/app/kline/mkline?param={tx},{scale},,{lmt}"
+TX_FQKLINE_URL = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param={tx},{scale},,,{lmt},qfq"
+PERIOD_TO_TX = {
+    "1m": ("mkline", "m1"),
+    "5m": ("mkline", "m5"),
+    "15m": ("mkline", "m15"),
+    "30m": ("mkline", "m30"),
+    "60m": ("mkline", "m60"),
+    "day": ("fqkline", "day"),
+    "week": ("fqkline", "week"),
+    "month": ("fqkline", "month"),
+}
+
+
+def to_tx_code(symbol: str) -> str:
+    """将 588170 / sh588170 / 300461.SZ 转为腾讯代码 (sh588170 / sz300461)。"""
+    s = str(symbol or "").strip().lower()
+    secid = to_em_secid(symbol)
+    mkt, digits = secid.split(".", 1)
+    if s.startswith("bj") or s.endswith(".bj"):
+        return f"bj{digits}"
+    return f"{'sh' if mkt == '1' else 'sz'}{digits}"
+
+
+def _fetch_tencent_klines(
+    symbol: str,
+    period: str,
+    *,
+    limit: int = 240,
+    timeout: int = 10,
+) -> tuple[str, float, list[str]]:
+    """
+    腾讯多周期 K 线主源：返回 (stock_name, prev_close, 统一格式 klines 列表)。
+    格式与东财一致：'ts,open,close,high,low,vol_hand,amt_yuan,0.0'，便于直接复用 parse_em_klines_to_bars。
+    """
+    from aaa_core.ohlc_guard import is_valid_ohlc
+
+    spec = PERIOD_TO_TX.get(period)
+    if not spec:
+        return "", 0.0, []
+    kind, scale = spec
+    tx = to_tx_code(symbol)
+    lmt = max(10, min(int(limit or 240), 640))
+    url = (
+        TX_MKLINE_URL.format(tx=tx, scale=scale, lmt=lmt)
+        if kind == "mkline"
+        else TX_FQKLINE_URL.format(tx=tx, scale=scale, lmt=lmt)
+    )
+    payload = _fetch_json(url, timeout=timeout, retries=2)
+    node = (payload.get("data") or {}).get(tx) or {}
+    if not isinstance(node, dict) or not node:
+        return "", 0.0, []
+
+    qt = (node.get("qt") or {}).get(tx) or []
+    stock_name = str(qt[1]).strip() if len(qt) > 1 and qt[1] else ""
+    try:
+        prev_close = float(qt[4] or 0.0) if len(qt) > 4 else 0.0
+    except Exception:
+        prev_close = 0.0
+
+    raw_rows = (
+        node.get(scale) or []
+        if kind == "mkline"
+        else (node.get(f"qfq{scale}") or node.get(scale) or [])
+    )
+    klines: list[str] = []
+    for b in raw_rows:
+        if not isinstance(b, (list, tuple)) or len(b) < 6:
+            continue
+        t_raw = str(b[0]).strip()
+        if kind == "mkline":
+            if len(t_raw) != 12 or not t_raw.isdigit():
+                continue
+            ts = f"{t_raw[:4]}-{t_raw[4:6]}-{t_raw[6:8]} {t_raw[8:10]}:{t_raw[10:12]}"
+        else:
+            ts = t_raw[:10]
+        try:
+            o, c, h, l = float(b[1]), float(b[2]), float(b[3]), float(b[4])
+            vol = float(b[5])
+        except Exception:
+            continue
+        if not is_valid_ohlc(o, h, l, c):
+            continue
+        amt = 0.0
+        if kind == "fqkline" and len(b) >= 9:
+            try:
+                if float(b[8] or 0) > 0:
+                    amt = float(b[8]) * 1e4
+            except Exception:
+                amt = 0.0
+        if amt <= 0.0:
+            amt = max(0.0, vol) * 100.0 * ((o + h + l + c) / 4.0)
+        klines.append(f"{ts},{o:.4f},{c:.4f},{h:.4f},{l:.4f},{vol:.2f},{amt:.2f},0.0")
+    return stock_name, prev_close, klines
+
 
 def to_em_secid(symbol: str) -> str:
     """将 588170 / sh588170 / 300461.SZ 转为东方财富 secid (1.588170 / 0.300461)。"""
@@ -252,6 +347,9 @@ def parse_em_klines_to_bars(
             pct_val = float(parts[8]) if len(parts) >= 9 and parts[8] not in ("", "-") else None
         except ValueError:
             continue
+        from aaa_core.ohlc_guard import is_valid_ohlc
+        if not is_valid_ohlc(o, h, l, c):
+            continue
         parsed.append((t_raw, o, h, l, c, vol, amt, pct_val))
 
     if not parsed:
@@ -407,7 +505,30 @@ def fetch_kline_orderflow(
         except Exception:
             pass
 
-        # 逐笔为空则降级 1m K 线估算
+        # 逐笔为空则降级 1m K 线估算（腾讯主源 + 东财 push2his 兜底）
+        last_err = ""
+        try:
+            tx_name, tx_pc, tx_kl = _fetch_tencent_klines(symbol, "1m", limit=250, timeout=timeout)
+            if tx_kl:
+                bars = parse_em_klines_to_bars(
+                    tx_kl,
+                    is_intraday_only_latest=True,
+                    step_sec=step if step >= 60 else 60,
+                    prev_close=tx_pc,
+                )
+                if bars:
+                    return _summarize_bars(
+                        symbol=digits,
+                        name=tx_name or name_hint or digits,
+                        period=p,
+                        mode="ohlc_est",
+                        mode_label=f"1m K线估算 · {p}（腾讯主源·CLV+实体方向）",
+                        prev_close=tx_pc,
+                        bars=bars,
+                    )
+        except Exception as exc:
+            last_err = str(exc)[:120]
+
         try:
             payload = _fetch_json(EM_KLINE_URL.format(secid=secid, klt=1, lmt=250), timeout=timeout)
             d = payload.get("data") or {}
@@ -431,20 +552,40 @@ def fetch_kline_orderflow(
                     bars=bars,
                 )
         except Exception as exc:
-            return {"ok": False, "symbol": digits, "name": name_hint or digits, "period": p, "error": str(exc)[:120]}
-        return {"ok": False, "symbol": digits, "name": name_hint or digits, "period": p, "error": "未获取到分时数据"}
+            last_err = str(exc)[:120]
+        return {"ok": False, "symbol": digits, "name": name_hint or digits, "period": p, "error": last_err or "未获取到分时数据"}
 
     # 2) 多周期 K 线模式（1m / 5m / 15m / 30m / 60m / day / week / month）
     klt = PERIOD_TO_KLT.get(p)
     if klt is None:
         return {"ok": False, "symbol": digits, "name": name_hint or digits, "period": p, "error": f"不支持的周期: {p}"}
 
+    last_err = ""
+    # 1) 腾讯 K 线主源（1m/5m/15m/30m/60m/day/week/month）
+    try:
+        tx_name, tx_pc, tx_kl = _fetch_tencent_klines(symbol, p, limit=limit, timeout=timeout)
+        if tx_kl:
+            bars = parse_em_klines_to_bars(tx_kl, is_intraday_only_latest=False, prev_close=tx_pc)
+            if bars:
+                return _summarize_bars(
+                    symbol=digits,
+                    name=tx_name or name_hint or digits,
+                    period=p,
+                    mode="ohlc_est",
+                    mode_label=f"{p} K线 · 腾讯主源 · 红买绿卖金额估算 + MA55",
+                    prev_close=tx_pc,
+                    bars=bars,
+                )
+    except Exception as exc:
+        last_err = str(exc)[:120]
+
+    # 2) 东财 push2his 兜底
     try:
         payload = _fetch_json(EM_KLINE_URL.format(secid=secid, klt=klt, lmt=limit), timeout=timeout)
         d = payload.get("data") or {}
         klines = d.get("klines") or []
         if not klines:
-            return {"ok": False, "symbol": digits, "name": name_hint or digits, "period": p, "error": "K线返回为空"}
+            return {"ok": False, "symbol": digits, "name": name_hint or digits, "period": p, "error": last_err or "K线返回为空"}
         prev_close = float(d.get("preKPrice") or d.get("prePrice") or 0.0)
         stock_name = str(d.get("name") or name_hint or digits)
         bars = parse_em_klines_to_bars(klines, is_intraday_only_latest=False, prev_close=prev_close)

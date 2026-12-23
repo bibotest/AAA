@@ -181,7 +181,7 @@ def detect_global_strong_signals(
 def fetch_lbc_benchmark_leaders(date_ymd: str | None = None, min_lbc: int = 2, max_items: int = 5) -> list[dict[str, Any]]:
     """拉取全市场当日连板风向标（>= min_lbc 板的涨停核心，按连板高度 + 封单额排序）。"""
     try:
-        from sentiment_pool import _fetch_em_pool, _fmt_hhmm
+        from aaa_core.sentiment_pool import _fetch_em_pool, _fmt_hhmm
     except Exception:
         return []
     ymd = date_ymd or datetime.now(BJ_TZ).strftime("%Y%m%d")

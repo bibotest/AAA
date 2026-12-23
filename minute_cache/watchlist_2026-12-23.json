@@ -1,0 +1,27 @@
+{
+  "date": "2026-12-23",
+  "bull_env": false,
+  "relay_friendly": true,
+  "items": [
+    {
+      "tx_code": "sz002685",
+      "name": "华东重机",
+      "tag": "核心急跌B反",
+      "tier": "CORE_B_REBOUND",
+      "tier_label": "V3.5·核心急跌B反",
+      "ma55_dist": 4.75,
+      "suggested_pos": "弱市轻仓 ≤8%（可优先由弱势旧仓置换）",
+      "relay_gate": "NORMAL"
+    },
+    {
+      "tx_code": "sz002212",
+      "name": "天融信",
+      "tag": "Sequoia停机坪+龙回头缩量踩线",
+      "tier": "DRAGON_PULLBACK",
+      "tier_label": "V3.5·龙回头缩量踩线",
+      "ma55_dist": 10.28,
+      "suggested_pos": "弱市轻仓 ≤8%（可优先由弱势旧仓置换）",
+      "relay_gate": "NORMAL"
+    }
+  ]
+}

@@ -31,13 +31,18 @@ os.environ["REQUESTS_CA_BUNDLE"] = certifi.where()
 import config as cfg
 import tickflow
 from config import DB_PATH, LAST_DATE_PATH, SERVERCHAN_KEY, WATCHLIST_PATH
-from sentiment_pool import fetch_market_sentiment
+from aaa_core.market_radars import fetch_us_overnight
+from aaa_core.paths import ROOT
+from aaa_core.push_layout import dual_track_lines, market_lines, mobile_markdown
+from sync_daily_minutes import fetch_market_overview
+from aaa_core.sentiment_pool import fetch_market_sentiment
 try:
-    from chi_pool import format_chi_badge, get_chi_map, get_chi_stocks
+    from aaa_core.chi_pool import format_chi_badge, get_chi_map, get_chi_stocks
 except Exception:
     get_chi_stocks = lambda: []
     get_chi_map = lambda: {}
     format_chi_badge = lambda code, chi_map=None: ''
+from aaa_core.symbols import to_tx_code
 from trend_model_lab import run_forward_log
 
 BJ_TZ = timezone(timedelta(hours=8))
@@ -56,6 +61,24 @@ DEFAULT_POS_WEIGHTS = {
 
 
 def get_pos_weights() -> dict[str, float]:
+    try:
+        if DB_PATH and str(DB_PATH) != ":memory:":
+            hist_p = os.path.join(os.path.dirname(os.path.abspath(str(DB_PATH))), "position_history.json")
+            if os.path.exists(hist_p):
+                from aaa_core.position_history import _load_history_with_status, get_latest_snapshot, load_effective_holdings
+                _h, _bad = _load_history_with_status(hist_p)
+                _, _snap = (None, None) if _bad else get_latest_snapshot(history=_h)
+                if _snap is not None and isinstance(_snap.get("positions"), dict):
+                    _, _, _eff_wt, _ = load_effective_holdings(
+                        getattr(cfg, "HOLDINGS", None),
+                        getattr(cfg, "POSITION_SHARES", None),
+                        getattr(cfg, "POSITION_WEIGHTS", None),
+                        path=hist_p,
+                        warn=False,
+                    )
+                    return {str(k): float(v) for k, v in _eff_wt.items()}
+    except Exception:
+        pass
     custom = getattr(cfg, "POSITION_WEIGHTS", None)
     if isinstance(custom, dict) and custom:
         return {str(k): float(v) for k, v in custom.items()}
@@ -63,6 +86,7 @@ def get_pos_weights() -> dict[str, float]:
 
 
 def push_wechat(title: str, content: str, retries: int = 2) -> bool:
+    content = mobile_markdown(content)
     if not SERVERCHAN_KEY or "填入你" in SERVERCHAN_KEY:
         print(f"[未配置SendKey] {title}\n{content}\n", flush=True)
         return True
@@ -85,28 +109,6 @@ def push_wechat(title: str, content: str, retries: int = 2) -> bool:
         if attempt < retries:
             time.sleep(3)
     return False
-
-
-def fetch_us_overnight() -> dict[str, float]:
-    us_map = {"NVDA": "usNVDA", "COHR": "usCOHR", "SOXX": "usSOXX", "QQQ": "usQQQ"}
-    req = urllib.request.Request(f"https://qt.gtimg.cn/q={','.join(us_map.values())}", headers={"User-Agent": UA})
-    res = {}
-    try:
-        with urllib.request.urlopen(req, timeout=8, context=SSL_CTX) as r:
-            raw = r.read().decode("gbk", errors="ignore")
-        for line in raw.strip().splitlines():
-            if "=" in line and "~" in line:
-                parts = line.split('"')[1].split("~")
-                if len(parts) > 32:
-                    res[parts[2].split(".")[0].upper()] = float(parts[32] or 0.0)
-    except Exception:
-        pass
-    return res
-
-
-def to_tx_code(symbol: str) -> str:
-    code, exch = symbol.split(".")
-    return exch.lower() + code
 
 
 def atomic_write_json(path: str, obj: dict) -> None:
@@ -141,13 +143,22 @@ def ensure_local_db_updated(latest_date: str) -> bool:
 
 
 def sync_and_evaluate_core_trends() -> list[dict]:
-    sync_script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sync_etf_and_minutes.py")
-    if os.path.exists(sync_script):
-        print("[MA55多周期联动] 正在同步 ETF 日线与 60m/15m 分钟线...", flush=True)
+    base_dir = os.path.dirname(os.path.abspath(__file__))
+    candidates = [
+        os.path.join(base_dir, "tools", "sync_etf_and_minutes.py"),
+        os.path.join(base_dir, "sync_etf_and_minutes.py"),
+    ]
+    sync_script = next((p for p in candidates if os.path.exists(p)), None)
+    if sync_script:
+        print(f"[MA55多周期联动] 正在同步 ETF 日线与 60m/15m 分钟线 ({os.path.relpath(sync_script, base_dir)})...", flush=True)
         try:
-            subprocess.run([sys.executable, sync_script], check=False, timeout=120)
+            res = subprocess.run([sys.executable, sync_script], check=False, timeout=120)
+            if res.returncode != 0:
+                print(f"[分钟线同步告警] 脚本返回非零退出码: {res.returncode}", flush=True)
         except Exception as exc:
             print(f"[分钟线同步跳过] {exc}", flush=True)
+    else:
+        print("[分钟线同步告警] 未找到 sync_etf_and_minutes.py（已检查 tools/ 与根目录）", flush=True)
     if not os.path.exists(DB_PATH):
         return []
     conn = sqlite3.connect(DB_PATH)
@@ -275,11 +286,14 @@ def _format_trend_item(s: dict, pos_pct: float) -> str:
             if pos_pct > 0 else "反弹未确认，观察区间方向；跌破前低无需等待放量"
         )
 
-    return (
-        f"- **{s['name']}**（{pos_txt}｜`{tag}`）\n"
-        f"  {gap_txt}\n"
-        f"  节奏：{hint}"
-    )
+    return "\n".join([
+        f"#### {s['name']}　{pos_txt}",
+        f"- MA55　{state}",
+        f"- 结构　{tag}",
+        *["- " + x for x in gap_txt.split("｜")],
+        f"- 节奏　{hint}",
+    ])
+
 
 
 def main() -> None:
@@ -600,7 +614,7 @@ def main() -> None:
             ))
         trend_block = "\n\n".join(parts)
     else:
-        trend_block = "- 暂未读取到分钟库，请运行 `python sync_etf_and_minutes.py`"
+        trend_block = "- 暂未读取到分钟库，请运行 `python tools/sync_etf_and_minutes.py`"
 
     panic_banner = (
         f"🚨 **系统性恐慌触发**（3日超卖 {len(opt_short4_raw)}/25｜20cm错杀 {len(opt_short1_20cm)}/3）-> 关注宽基/科技ETF分批左侧博弈"
@@ -615,7 +629,7 @@ def main() -> None:
     else:
         headline = f"盘后V3.5.2｜精选{len(new_wl)}只 ({short_dt})"
         action_block = "\n\n".join(
-            f"- **{x['name']}**（`{x['tx_code']}`）｜**{x['tier_label']}**｜{x['suggested_pos']}\n  命中：{x['tag']}"
+            f"#### {x['name']}　{x['tx_code']}\n- {x['tier_label']}\n- {x['suggested_pos']}\n- 命中　{x['tag']}"
             for x in new_wl
         )
 
@@ -639,17 +653,37 @@ def main() -> None:
     else:
         rebalance_tip = "- 暂无跨板块强制调仓建议，按现有仓位节奏与反T/止损线执行。"
 
+    dual_note = ""
+    try:
+        if os.path.exists(DB_PATH):
+            from forward_f8a_engine import step_dual_track_forward
+            dt_res = step_dual_track_forward(DB_PATH, os.path.dirname(os.path.abspath(__file__)), quiet=True)
+            if not dt_res.get("ok"):
+                dual_note = "\n\n> 本次更新失败，仅展示同日已保存的状态。"
+    except Exception as exc:
+        print(f"[双擎更新失败] {type(exc).__name__}")
+        dual_note = "\n\n> 本次更新失败，仅展示同日已保存的状态。"
+    dual_track_block = "\n".join(dual_track_lines(latest_date, ROOT)) + dual_note
+    market_block = ""
+    if os.path.isfile(DB_PATH):
+        market_block = "\n".join(market_lines(fetch_market_overview(
+            latest_date, db_path=DB_PATH, cache_dir=ROOT / "minute_cache",
+        )))
+
     report = "\n\n".join(
         [
             "### 市场与账户总览",
+            market_block,
             overview_block,
-            "### 一、MA55 多周期坐标（B反压力与风控）",
+            "### 一、MA55 与持仓风控",
             trend_block,
             f"### 二、明日 09:15 实盘观察池（{len(new_wl)}/{MAX_DAILY_PICKS} 只）",
             action_block,
+            dual_track_block,
             "### 三、跨板块调仓建议",
             rebalance_tip,
-            "### 四、V3.5 非追高参考池（距MA55≤12%｜已屏蔽北交所30cm）",
+            "### 四、非追高参考池",
+            "距 MA55 ≤12%，已排除北交所",
             f"#### 1. UZI 低位倍量（共 {len(uzi_low_picks)} 只）",
             fmt(uzi_low_picks, 3),
             f"#### 2. Sequoia 停机坪（共 {len(apron_picks)} 只）",
@@ -658,7 +692,8 @@ def main() -> None:
             fmt(dragon_pullback_picks, 3),
             f"#### 4. 核心活跃股急跌 B 反（共 {len(b_rebound_picks)} 只）",
             fmt(b_rebound_picks, 3),
-            "### 五、池哥哥核心池收盘扫描（独立因子对照｜不覆盖MA55纪律）",
+            "### 五、池哥哥收盘对照",
+            "独立参考，沿用 MA55 纪律",
             "\n".join(
                 f"- **{cs['name']}**（{cs.get('role', '')}）："
                 + (

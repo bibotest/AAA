@@ -6,7 +6,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(BASE_DIR, "ashare_20y.db")
 WATCHLIST_PATH = os.path.join(BASE_DIR, "watchlist.json")
 LAST_DATE_PATH = os.path.join(BASE_DIR, "last_pushed_date.txt")
-JOURNAL_PATH = os.path.join(BASE_DIR, "signal_journal.csv")
+JOURNAL_PATH = os.path.join(BASE_DIR, "runtime", "logs", "signal_journal.csv")
 
 # 取消示例注释后替换为自己的参数；涨跌幅、偏离度单位为百分数。
 HOLDINGS = [

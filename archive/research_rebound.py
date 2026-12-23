@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from rebound import VOLUME_MULTIPLE, structure_series
+from aaa_core.rebound import VOLUME_MULTIPLE, structure_series
 
 
 def events(db, start, end):

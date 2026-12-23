@@ -7,8 +7,11 @@ from unittest.mock import patch
 
 import pandas as pd
 
-from rebound import BAR_ENDS, current_baseline, daily_structure, live_event, volume_profile, structure_series
-from test_offline import monitor, scanner
+from aaa_core.rebound import BAR_ENDS, current_baseline, daily_structure, live_event, volume_profile, structure_series
+try:
+    from tests.test_offline import monitor, scanner
+except ImportError:
+    from test_offline import monitor, scanner
 
 
 def sample():

@@ -10,9 +10,9 @@ import time
 import unittest
 from contextlib import closing
 
-import intraday_chart_data as icd
-import radar_hub as rh
-import web_dashboard_builder as wdb
+from aaa_core import intraday_chart_data as icd
+from aaa_core import radar_hub as rh
+from aaa_core import web_dashboard_builder as wdb
 
 
 class TestRadarV40(unittest.TestCase):

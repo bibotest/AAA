@@ -1,6 +1,7 @@
 ﻿# 敏感密钥配置（绝对不要上传！）
 config.py
-config.py.bak
+*.py.bak
+/_v*_ctx*.md
 .env
 .env.*
 .claude/settings.local.json
@@ -31,3 +32,9 @@ tmp_minutes/
 .venv/
 __pycache__/
 .idea/
+
+_ext_repos/
+
+runtime/
+reports/
+*.bak

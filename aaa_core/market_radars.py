@@ -47,7 +47,7 @@ CLS_KEYWORDS = (
 _AI_HW_TERMS = ("英伟达", "NVDA", "光模块", "CPO", "算力", "OpenAI", "大模型", "GPU", "AI芯片", "推理")
 _AI_BEAR_TERMS = ("砍单", "削减资本开支", "下调指引", "推迟交付", "减少硬件投入", "需求放缓", "禁售", "出口管制", "反垄断调查")
 _SEMI_TERMS = ("光刻机", "ASML", "半导体", "晶圆", "流片", "EDA", "刻蚀")
-_SEMI_BEAR_TERMS = ("禁令", "制裁", "断供", "实体清单", "出口管制", "加征关税", "全面封锁")
+_SEMI_BEAR_TERMS = ("禁令", "制裁", "断供", "实体清单", "出口管制", "出口限制", "加征关税", "全面封锁")
 _MACRO_BEAR_TERMS = ("对华加征关税", "提高对华关税", "全面制裁", "黑天鹅")
 _POLICY_BULL_TERMS = ("中央汇金", "汇金", "平准基金", "国家队", "降准", "中央政治局", "证监会", "中国人民银行")
 _POLICY_BULL_ACT = ("增持", "降准", "宽松", "稳市", "提振股市", "入市", "流动性支持", "平准")
@@ -72,7 +72,8 @@ def classify_news_impact(text: str) -> dict | None:
     sl = s.lower()
     has_any = lambda terms: any(t.lower() in sl for t in terms)
 
-    if has_any(_AI_HW_TERMS) and has_any(_AI_BEAR_TERMS):
+    ai_bear_regex = bool(re.search(r"(降低|减少|削减|压缩|节省).{0,10}(硬件投入|算力投入|算力需求|资本开支|capex)", sl))
+    if has_any(_AI_HW_TERMS) and (has_any(_AI_BEAR_TERMS) or ai_bear_regex):
         return {
             "level": "BEARISH",
             "tag": "【重大利空·海外算力】",
@@ -461,3 +462,40 @@ def fetch_nga_author_updates(nga_cookie: str, last_pid: int) -> tuple[int, list[
             "url": f"https://bbs.nga.cn/read.php?tid={NGA_TID}&authorid={NGA_AUTHOR_ID}&page={total_pages}#pid{pid}",
         })
     return max(max_pid, last_pid), new_posts, "OK"
+
+
+def fetch_us_overnight() -> dict[str, float]:
+    us_map = {"NVDA": "usNVDA", "COHR": "usCOHR", "SOXX": "usSOXX", "QQQ": "usQQQ"}
+    res: dict[str, float] = {}
+    try:
+        req = urllib.request.Request(f"https://qt.gtimg.cn/q={','.join(us_map.values())}", headers={"User-Agent": UA})
+        with urllib.request.urlopen(req, timeout=8, context=SSL_CTX) as r:
+            raw = r.read().decode("gbk", errors="ignore")
+        for line in raw.strip().splitlines():
+            if "=" in line and "~" in line:
+                parts = line.split('"')[1].split("~")
+                if len(parts) > 32:
+                    res[parts[2].split(".")[0].upper()] = float(parts[32] or 0.0)
+    except Exception:
+        pass
+    missing = [k for k in us_map if k not in res]
+    if missing:
+        try:
+            sina_codes = [f"gb_{k.lower()}" for k in missing]
+            req = urllib.request.Request(
+                f"https://hq.sinajs.cn/list={','.join(sina_codes)}",
+                headers={"User-Agent": UA, "Referer": "https://finance.sina.com.cn/"},
+            )
+            with urllib.request.urlopen(req, timeout=8, context=SSL_CTX) as r:
+                raw = r.read().decode("gbk", errors="ignore")
+            for line in raw.strip().splitlines():
+                if "=" not in line or '"' not in line:
+                    continue
+                key = line.split("=", 1)[0].replace("var hq_str_gb_", "").strip().upper()
+                body = line.split('"', 2)[1]
+                parts = body.split(",") if body else []
+                if len(parts) > 2:
+                    res[key] = float(parts[2] or 0.0)
+        except Exception:
+            pass
+    return res

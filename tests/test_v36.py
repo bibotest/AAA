@@ -1,7 +1,7 @@
 """V3.6 离线单元测试：覆盖 DIP 状态修复、60m MA55 压力方向、板块异动雷达、分钟K重采样分析。"""
 import unittest
 
-import sector_radar as sr
+from aaa_core import sector_radar as sr
 import sync_daily_minutes as sm
 
 
@@ -58,7 +58,7 @@ class V36UnitTest(unittest.TestCase):
         self.assertTrue(any("正T兑现" in s for s in sim["signals"]))
 
     def test_lot_sizing_star_and_main(self):
-        import lot_sizing as ls
+        from aaa_core import lot_sizing as ls
         s_star, msg_star = ls.calc_sell_plan('sh688521', 233, 0.5)
         self.assertEqual(s_star, 233)
         self.assertIn('200股', msg_star)
@@ -133,7 +133,7 @@ class V36UnitTest(unittest.TestCase):
         self.assertEqual(list(df_all["trade_date"]), ["2026-12-18", "2026-12-21"])
 
     def test_chi_pool_integration(self) -> None:
-        import chi_pool
+        from aaa_core import chi_pool
         import sync_daily_minutes as sdm
         stocks = chi_pool.get_chi_stocks()
         self.assertEqual(len(stocks), 12)
@@ -253,7 +253,7 @@ class V36UnitTest(unittest.TestCase):
             mock_push.assert_not_called()
 
     def test_position_history_t1_and_cleared_diff(self) -> None:
-        import position_history as ph
+        from aaa_core import position_history as ph
         import trend_model_lab as tml
 
         hist = {
@@ -321,7 +321,7 @@ class V36UnitTest(unittest.TestCase):
         self.assertIn("【池哥哥同观点】", txt)
 
     def test_classify_news_impact_bearish_and_bullish(self) -> None:
-        import market_radars as mr
+        from aaa_core import market_radars as mr
         r1 = mr.classify_news_impact("OpenAI新模型Ada靠软件优化推理效率，可降低72%硬件投入")
         self.assertIsNotNone(r1)
         self.assertEqual(r1["level"], "BEARISH")
@@ -397,8 +397,7 @@ class V36UnitTest(unittest.TestCase):
             ]
             ov = {
                 "indices": [{"name": "上证", "close": 3350.0, "pct": -1.24}, {"name": "创业板指", "close": 2200.0, "pct": -3.10}],
-                "turnover_wan_yi": 2.02,
-                "turnover_delta_yi": 3900.0,
+                "total_yi": 20200.0, "delta_yi": 3900.0, "delta_pct": 23.93,
             }
             news_log = [
                 {"source": "金十", "time": "14:10", "level": "BEARISH", "tag": "海外算力利空", "text": "传英伟达砍单", "advice": "防守减仓"}
@@ -425,8 +424,8 @@ class V36UnitTest(unittest.TestCase):
                 "[六、重大舆情汇总]",
             ):
                 self.assertIn(hdr, txt)
-            self.assertIn("2.02 万亿", txt)
-            self.assertIn("放量约 3900 亿", txt)
+            self.assertIn("20,200 亿元", txt)
+            self.assertIn("放量 3,900 亿", txt)
             self.assertIn("海汽集团(+6.80%)", txt)
             self.assertIn("田中精机(-2.50%)", txt)
             self.assertIn("传英伟达砍单", txt)
@@ -573,7 +572,7 @@ class V36UnitTest(unittest.TestCase):
             self.assertIn("判对（命中强势 ≥+2%）**：高开收红样本(+3.00%)", txt)
 
     def test_v391_news_negation_filter_and_wechat_summary(self) -> None:
-        import market_radars as mr
+        from aaa_core import market_radars as mr
         self.assertIsNone(mr.classify_news_impact("公司澄清，未收到英伟达砍单通知"))
         self.assertIsNone(mr.classify_news_impact("美国取消半导体出口限制"))
         self.assertIsNone(mr.classify_news_impact("央行表示近期没有降息计划"))
@@ -591,8 +590,8 @@ class V36UnitTest(unittest.TestCase):
             "2026-12-22",
             "daily_minute_review_2026-12-22.md",
         )
-        self.assertIn("[一、今日速览]", wx)
-        self.assertIn("[五、明日操作总表]", wx)
+        self.assertIn("### 今日速览", wx)
+        self.assertIn("### 明日操作总表", wx)
         self.assertIn("海汽集团", wx)
 
 
@@ -603,7 +602,7 @@ class V36UnitTest(unittest.TestCase):
         from datetime import datetime, timedelta, timezone
         from pathlib import Path
         import intraday_minute_monitor as imm
-        import trade_calendar as tc
+        from aaa_core import trade_calendar as tc
 
         # 1. 元旦假期校验：2026-01-05(周一) 的上一 A 股交易日应自动跳过 1/1~1/4 返回 2025-12-31
         self.assertFalse(tc.is_ashare_trading_day("2026-01-01", allow_network=False))
@@ -700,7 +699,7 @@ class V36UnitTest(unittest.TestCase):
     def test_v392_position_history_first_init_empty_corrupt_and_replay_guards(self) -> None:
         import tempfile
         from pathlib import Path
-        import position_history as ph
+        from aaa_core import position_history as ph
 
         with tempfile.TemporaryDirectory() as td:
             hp = Path(td) / "position_history.json"
@@ -794,7 +793,7 @@ class V36UnitTest(unittest.TestCase):
         from datetime import datetime, timedelta, timezone
         from pathlib import Path
         import intraday_minute_monitor as imm
-        import position_history as ph
+        from aaa_core import position_history as ph
         from tools.backfill_prev_snapshot import backfill_snapshot_from_config_file
 
         bj = timezone(timedelta(hours=8))

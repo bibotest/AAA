@@ -72,6 +72,7 @@ class OfflineTest(unittest.TestCase):
             last.write_text("2024-12-31", encoding="utf-8")
             with (
                 patch.object(scanner.tickflow.TickFlow, "free") as client,
+                patch.object(scanner, "DB_PATH", str(Path(folder) / "isolated_offline.db")),
                 patch.object(scanner, "WATCHLIST_PATH", str(watch)),
                 patch.object(scanner, "LAST_DATE_PATH", str(last)),
                 patch.object(scanner, "sync_and_evaluate_core_trends", return_value=[]),
@@ -97,7 +98,7 @@ class OfflineTest(unittest.TestCase):
                     self.assertEqual(last.read_text(encoding="utf-8"), today)
 
     def test_sentiment_threshold_and_date_cache(self):
-        import sentiment_pool as pool
+        from aaa_core import sentiment_pool as pool
 
         for sealed, friendly in [(2, False), (3, True)]:
             with self.subTest(sealed=sealed), patch.object(pool, "_CACHE", {}):

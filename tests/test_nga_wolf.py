@@ -40,7 +40,7 @@ class TestNgaWolfMonitor(unittest.TestCase):
         self.assertNotIn("0,91,0", desp)
 
     def test_int_pid_comparison_over_1b_and_no_page_drift(self):
-        with tempfile.TemporaryDirectory() as td:
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(nwm, "LOG_PATH", Path(td) / "wolf.log"):
             sp = Path(td) / "state.json"
             nwm.save_state({"last_pid": 891528096, "last_page": 141, "seen": []}, sp)
             pushed = []

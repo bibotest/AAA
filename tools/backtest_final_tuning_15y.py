@@ -1,8 +1,14 @@
 ﻿from __future__ import annotations
-import os, sqlite3, time
+import os
+import time
 from collections import defaultdict
 import numpy as np
 import pandas as pd
+
+if __package__:
+    from .backtest_common import build_index_gates, load_daily_bars
+else:
+    from backtest_common import build_index_gates, load_daily_bars
 
 DB_PATH = "ashare_20y.db"
 START_DATE = "2011-01-01"
@@ -11,31 +17,8 @@ MAX_DAILY_PICKS = 2
 INDEX_SYMS = {"000001.SH", "399006.SZ", "000688.SH", "000852.SH", "000300.SH"}
 
 def load_db():
-    conn = sqlite3.connect(DB_PATH)
-    df = pd.read_sql_query(
-        "SELECT symbol, name, trade_date, open, high, low, close, volume, amount "
-        "FROM daily_bars WHERE trade_date >= '2009-06-01' ORDER BY symbol, trade_date",
-        conn,
-    )
-    conn.close()
-    return df
+    return load_daily_bars(DB_PATH)
 
-def build_index_gates(raw: pd.DataFrame, sym: str, fallback: dict[str, tuple[bool, bool]] | None = None):
-    sub = raw[raw["symbol"] == sym].sort_values("trade_date").reset_index(drop=True)
-    dates = sub["trade_date"].to_numpy()
-    c = sub["close"].to_numpy(dtype=np.float64)
-    ma20 = pd.Series(c).rolling(20).mean().to_numpy()
-    ma60 = pd.Series(c).rolling(60).mean().to_numpy()
-    out = {}
-    for i, d in enumerate(dates):
-        ok20 = bool(c[i] > ma20[i]) if not np.isnan(ma20[i]) else False
-        ok60 = bool(c[i] > ma60[i]) if not np.isnan(ma60[i]) else False
-        out[d] = (ok20, ok60)
-    if fallback:
-        for d, val in fallback.items():
-            if d not in out:
-                out[d] = val
-    return out, dates, c
 
 def extract_champion_signals(g: pd.DataFrame):
     o = g["open"].to_numpy(dtype=np.float64)
@@ -93,7 +76,7 @@ def simulate(
     dd_trigger: float | None = None,
     dd_recover: float | None = None,
     dd_slots: int | None = None,
-    dd_mode: str = "A",  # A: stop new entries | B: trim to dd_slots strongest | C: trim all proportionally
+    dd_mode: str = "A",  # A: dynamic slot limit (5->dd_slots) | B: trim to dd_slots strongest | C: trim all proportionally
     force_exit_fn=None,
 ):
     cash = 1.0
@@ -101,6 +84,7 @@ def simulate(
     eq_curve = np.empty(len(calendar), dtype=np.float64)
     trade_rets, trade_holds, trade_reasons = [], [], []
     peak_eq = 1.0
+    prev_eq = 1.0
     in_throttle = False
 
     for t, dt in enumerate(calendar):
@@ -111,7 +95,7 @@ def simulate(
             if bar is None:
                 continue
             o, h, l, c, pc, _ma55, _l10p = bar
-            locked_dn = (h == l) and (not np.isnan(pc)) and (pc > 0) and (c <= pc * 0.905)
+            locked_dn = (not np.isnan(pc)) and (pc > 0) and (o <= pc * 0.905)
             shares, entry_px, buy_t, _lc, pending = p
 
             exit_px, reason = None, None
@@ -140,7 +124,7 @@ def simulate(
         active_slots = max_slots
         if dd_trigger is not None and dd_slots is not None:
             cur_eq_pre = cash + sum(p[0] * p[3] for p in positions.values())
-            cur_dd = cur_eq_pre / peak_eq - 1.0
+            cur_dd = prev_eq / peak_eq - 1.0
             if cur_dd <= -dd_trigger:
                 in_throttle = True
             elif cur_dd >= -(dd_recover or dd_trigger * 0.5):
@@ -157,7 +141,7 @@ def simulate(
                         if bar is None:
                             continue
                         o, h, l, c, pc, _, _ = bar
-                        locked_dn = (h == l) and (not np.isnan(pc)) and (pc > 0) and (c <= pc * 0.905)
+                        locked_dn = (not np.isnan(pc)) and (pc > 0) and (o <= pc * 0.905)
                         if not locked_dn and o > 0:
                             cash += p[0] * o * (1.0 - COST_ONE_WAY)
                             net_r = (o * (1.0 - COST_ONE_WAY)) / (p[1] * (1.0 + COST_ONE_WAY)) - 1.0
@@ -177,7 +161,7 @@ def simulate(
                             if bar is None:
                                 continue
                             o, h, l, c, pc, _, _ = bar
-                            locked_dn = (h == l) and (not np.isnan(pc)) and (pc > 0) and (c <= pc * 0.905)
+                            locked_dn = (not np.isnan(pc)) and (pc > 0) and (o <= pc * 0.905)
                             if not locked_dn and o > 0:
                                 sell_sh = p[0] * (1.0 - keep_ratio)
                                 p[0] -= sell_sh
@@ -248,6 +232,7 @@ def simulate(
 
         eq = cash + hold_val
         eq_curve[t] = eq
+        prev_eq = eq
         if eq > peak_eq:
             peak_eq = eq
 
@@ -261,7 +246,7 @@ def simulate(
 
     # 2022-2026 cumulative return
     idx_2022 = next((k for k, d in enumerate(calendar) if d >= "2022-01-01"), 0)
-    ret_5y = (eq_curve[-1] / eq_curve[idx_2022] - 1.0) * 100.0
+    ret_5y = (eq_curve[-1] / eq_curve[max(0, idx_2022 - 1)] - 1.0) * 100.0
 
     rets = np.array(trade_rets, dtype=np.float64)
     wins, losses = rets[rets > 0], rets[rets <= 0]

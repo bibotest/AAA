@@ -26,6 +26,8 @@ _ROOT_DIR = str(Path(__file__).resolve().parent.parent)
 if _ROOT_DIR not in sys.path:
     sys.path.insert(0, _ROOT_DIR)
 
+from aaa_core.symbols import tx_to_symbol
+
 try:
     from config import DB_PATH
 except Exception:
@@ -53,31 +55,36 @@ MINUTE_TARGETS = [
 ]
 
 
-def _tx_to_symbol(tx: str) -> str:
-    s = str(tx or "").strip().lower()
-    if s.startswith("sh") and len(s) == 8:
-        return f"{s[2:]}.SH"
-    if s.startswith("sz") and len(s) == 8:
-        return f"{s[2:]}.SZ"
-    return s.upper()
-
-
 def build_minute_targets(holdings: list[dict] | None = None) -> list[tuple[str, str, str, bool]]:
-    """合并基础分钟标的与 config.HOLDINGS 中的最新持仓（自动纳入新买标的如田中精机）。"""
+    """合并基础分钟标的与最新实盘持仓（优先 position_history.json，回退 config.HOLDINGS）。"""
     out: list[tuple[str, str, str, bool]] = list(MINUTE_TARGETS)
     seen = {t[0] for t in out}
     if holdings is None:
+        cfg_h = []
         try:
             import config as _cfg
-            holdings = getattr(_cfg, "HOLDINGS", []) or []
+            cfg_h = getattr(_cfg, "HOLDINGS", []) or []
         except Exception:
-            holdings = []
+            cfg_h = []
+        holdings = cfg_h
+        try:
+            import os as _os
+            hist_p = _os.path.join(_os.path.dirname(_os.path.abspath(str(DB_PATH))), "position_history.json")
+            if _os.path.exists(hist_p):
+                from aaa_core.position_history import _load_history_with_status, get_latest_snapshot, load_effective_holdings
+                _h, _bad = _load_history_with_status(hist_p)
+                _, _snap = (None, None) if _bad else get_latest_snapshot(history=_h)
+                if _snap is not None and isinstance(_snap.get("positions"), dict):
+                    _eff_h, _, _, _ = load_effective_holdings(cfg_h, path=hist_p, warn=False)
+                    holdings = _eff_h
+        except Exception:
+            pass
     for h in holdings:
         tx = str(h.get("tx_code") or "").strip().lower()
         if not tx or tx in seen:
             continue
         seen.add(tx)
-        out.append((tx, _tx_to_symbol(tx), str(h.get("name") or tx), tx.startswith(("sh5", "sz1"))))
+        out.append((tx, tx_to_symbol(tx), str(h.get("name") or tx), tx.startswith(("sh5", "sz1"))))
     return out
 
 VALID_60M_TIMES = {"10:30:00", "11:30:00", "14:00:00", "15:00:00"}
@@ -334,26 +341,6 @@ def _load_daily_hfq_close_map(conn: sqlite3.Connection, sym: str, is_etf: bool) 
         rows = conn.execute(f"SELECT trade_date, close FROM {table} WHERE symbol=?", (sym,)).fetchall()
         return {str(r[0]): float(r[1]) for r in rows if r[1] and float(r[1]) > 0}
     return {}
-
-
-def _get_minute_targets() -> list[tuple[str, str, str, bool]]:
-    targets = list(MINUTE_TARGETS)
-    seen = {t[0] for t in targets}
-    try:
-        import config as _cfg
-        for h in getattr(_cfg, 'HOLDINGS', []) or []:
-            tx = str(h.get('tx_code') or '').strip().lower()
-            if not tx or tx in seen or len(tx) < 8:
-                continue
-            mkt = 'SH' if tx.startswith('sh') else 'SZ'
-            sym = f'{tx[2:]}.{mkt}'
-            name = str(h.get('name') or sym)
-            is_etf = tx.startswith(('sh5', 'sz1'))
-            targets.append((tx, sym, name, is_etf))
-            seen.add(tx)
-    except Exception:
-        pass
-    return targets
 
 
 def sync_minute_bars(conn: sqlite3.Connection) -> None:

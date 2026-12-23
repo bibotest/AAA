@@ -1,8 +1,14 @@
 ﻿from __future__ import annotations
-import os, sqlite3, time
+import os
+import time
 from collections import defaultdict
 import numpy as np
 import pandas as pd
+
+if __package__:
+    from .backtest_common import load_daily_bars
+else:
+    from backtest_common import load_daily_bars
 
 DB_PATH = "ashare_20y.db"
 START_DATE = "2011-01-01"
@@ -11,14 +17,8 @@ MAX_DAILY_PICKS = 2
 INDEX_SYMS = {"000001.SH", "399006.SZ", "000688.SH", "000852.SH", "000300.SH"}
 
 def load_db():
-    conn = sqlite3.connect(DB_PATH)
-    df = pd.read_sql_query(
-        "SELECT symbol, name, trade_date, open, high, low, close, volume, amount "
-        "FROM daily_bars WHERE trade_date >= '2009-06-01' ORDER BY symbol, trade_date",
-        conn,
-    )
-    conn.close()
-    return df
+    return load_daily_bars(DB_PATH)
+
 
 def build_index_gates(raw: pd.DataFrame, sym: str, fallback=None):
     sub = raw[raw["symbol"] == sym].sort_values("trade_date").reset_index(drop=True)
@@ -45,6 +45,7 @@ def simulate_f8a(calendar, cands_by_buy_dt, bars_map, entry_gate_fn, trail_trigg
     eq_curve = np.empty(len(calendar), dtype=np.float64)
     trade_rets = []
     peak_eq = 1.0
+    prev_eq = 1.0
     in_throttle = False
 
     for t, dt in enumerate(calendar):
@@ -54,7 +55,7 @@ def simulate_f8a(calendar, cands_by_buy_dt, bars_map, entry_gate_fn, trail_trigg
             if bar is None:
                 continue
             o, h, l, c, pc, _ma55, _l10p = bar
-            locked_dn = (h == l) and (not np.isnan(pc)) and (pc > 0) and (c <= pc * 0.905)
+            locked_dn = (not np.isnan(pc)) and (pc > 0) and (o <= pc * 0.905)
             shares, entry_px, buy_t, _lc, pending, max_px = p
             exit_px = None
             if pending:
@@ -75,7 +76,7 @@ def simulate_f8a(calendar, cands_by_buy_dt, bars_map, entry_gate_fn, trail_trigg
             positions.pop(sym, None)
 
         cur_eq_pre = cash + sum(p[0] * p[3] for p in positions.values())
-        cur_dd = cur_eq_pre / peak_eq - 1.0
+        cur_dd = prev_eq / peak_eq - 1.0
         if cur_dd <= -0.10:
             in_throttle = True
         elif cur_dd >= -0.05:
@@ -141,6 +142,7 @@ def simulate_f8a(calendar, cands_by_buy_dt, bars_map, entry_gate_fn, trail_trigg
 
         eq = cash + hold_val
         eq_curve[t] = eq
+        prev_eq = eq
         if eq > peak_eq:
             peak_eq = eq
 
@@ -152,8 +154,8 @@ def simulate_f8a(calendar, cands_by_buy_dt, bars_map, entry_gate_fn, trail_trigg
     sharpe = float(np.mean(drets) / np.std(drets) * np.sqrt(242.0)) if np.std(drets) > 1e-12 else 0.0
     idx_2022 = next((k for k, d in enumerate(calendar) if d >= "2022-01-01"), 0)
     idx_2024 = next((k for k, d in enumerate(calendar) if d >= "2024-01-01"), 0)
-    ret_22_26 = (eq_curve[-1] / eq_curve[idx_2022] - 1.0) * 100.0
-    ret_24_26 = (eq_curve[-1] / eq_curve[idx_2024] - 1.0) * 100.0
+    ret_22_26 = (eq_curve[-1] / eq_curve[max(0, idx_2022 - 1)] - 1.0) * 100.0
+    ret_24_26 = (eq_curve[-1] / eq_curve[max(0, idx_2024 - 1)] - 1.0) * 100.0
 
     rets = np.array(trade_rets, dtype=np.float64)
     wr = float(np.mean(rets > 0) * 100) if len(rets) else 0.0

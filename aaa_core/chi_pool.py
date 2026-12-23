@@ -12,7 +12,9 @@ import json
 from pathlib import Path
 from typing import Callable
 
-DEFAULT_POOL_PATH = Path(__file__).resolve().parent / "chi_pool.json"
+from aaa_core.paths import ROOT
+
+DEFAULT_POOL_PATH = ROOT / "chi_pool.json"
 
 
 def load_chi_pool(path: Path | str | None = None) -> dict:
@@ -103,14 +105,18 @@ def format_chi_auction_block(
             guard = "[低开观察·等企稳]"
         else:
             guard = "[观望]"
-        act = f"｜{s['chi_action']}" if s.get("chi_action") else ""
-        traj_txt = f"｜{traj}" if traj else ""
-        line = f"- **{nm}**（{s.get('role', s.get('theme', ''))}）：开盘 {q['open']:.2f}（{gap:+.2f}%）{traj_txt}｜{guard}{act}"
+        line = "\n".join([
+            f"\n#### {nm}　{gap:+.2f}%",
+            f"- {s.get('role', s.get('theme', ''))}　开盘 {q['open']:.2f}",
+            f"- {guard}",
+            *(["- " + traj] if traj else []),
+            *(["- " + str(s['chi_action'])] if s.get("chi_action") else []),
+        ])
         rows.append((gap, line))
     if not rows:
         return ""
     rows.sort(key=lambda x: x[0], reverse=True)
-    header = f"\n### 四、池哥哥核心池竞价观察（独立因子对照｜更新 {upd}）"
+    header = f"\n### 四、池哥哥竞价观察\n\n独立对照 · 更新 {upd}"
     body = [header] + [line for _, line in rows]
     if certain_names:
         names_str = "、".join(certain_names[:4])

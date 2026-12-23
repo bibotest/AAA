@@ -30,11 +30,13 @@ import numpy as np
 import pandas as pd
 
 from config import DB_PATH
-from rebound import daily_structure, volume_profile
+from aaa_core.paths import runtime_path
+from aaa_core.symbols import to_tx_code, tx_to_symbol
+from aaa_core.rebound import daily_structure, volume_profile
 
 BJ_TZ = timezone(timedelta(hours=8))
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-FORWARD_CSV = os.path.join(BASE_DIR, "model_forward_log.csv")
+FORWARD_CSV = str(runtime_path(BASE_DIR, "logs", "model_forward_log.csv"))
 ONE_WAY_COST = 0.0015  # 单边 0.15%（双边 0.30%）
 
 TARGETS = [
@@ -48,20 +50,6 @@ TARGETS = [
 ]
 
 
-def to_tx_code(sym: str) -> str:
-    code, exch = sym.split(".")
-    return exch.lower() + code
-
-
-def _tx_to_sym(tx: str) -> str:
-    s = str(tx or "").strip().lower()
-    if s.startswith("sh") and len(s) == 8:
-        return f"{s[2:]}.SH"
-    if s.startswith("sz") and len(s) == 8:
-        return f"{s[2:]}.SZ"
-    return s.upper()
-
-
 def get_targets(holdings: list[dict] | None = None) -> list[tuple[str, str, bool]]:
     """动态合并固定核心池与 config.HOLDINGS 中的最新持仓（自动纳入新开仓标的如田中精机）。"""
     out: list[tuple[str, str, bool]] = list(TARGETS)
@@ -69,14 +57,21 @@ def get_targets(holdings: list[dict] | None = None) -> list[tuple[str, str, bool
     if holdings is None:
         try:
             import config as _cfg
-            holdings = getattr(_cfg, "HOLDINGS", []) or []
+            _cfg_holds = getattr(_cfg, "HOLDINGS", []) or []
+            _cfg_sh = getattr(_cfg, "POSITION_SHARES", {}) or {}
+            _cfg_wt = getattr(_cfg, "POSITION_WEIGHTS", {}) or {}
         except Exception:
-            holdings = []
+            _cfg_holds, _cfg_sh, _cfg_wt = [], {}, {}
+        try:
+            from aaa_core.position_history import load_effective_holdings
+            holdings, _, _, _ = load_effective_holdings(_cfg_holds, _cfg_sh, _cfg_wt, warn=False)
+        except Exception:
+            holdings = _cfg_holds
     for h in holdings:
         tx = str(h.get("tx_code") or "").strip().lower()
         if not tx:
             continue
-        sym = _tx_to_sym(tx)
+        sym = tx_to_symbol(tx)
         if sym in seen:
             continue
         seen.add(sym)
@@ -419,6 +414,7 @@ def run_forward_log(conn: sqlite3.Connection, quiet: bool = False) -> list[dict]
         if (r["trade_date"], r["symbol"]) not in existing_keys:
             existing_rows.append(r)
             added += 1
+    os.makedirs(os.path.dirname(os.path.abspath(FORWARD_CSV)), exist_ok=True)
     with open(FORWARD_CSV, "w", encoding="utf-8-sig", newline="") as f:
         w = csv.DictWriter(f, fieldnames=fields)
         w.writeheader()

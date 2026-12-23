@@ -21,6 +21,9 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+from aaa_core.paths import runtime_path
+from aaa_core.push_layout import mobile_markdown
+
 BASE_DIR = Path(__file__).resolve().parent
 UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -29,8 +32,8 @@ UA = (
 TID = "47288722"
 WOLF_UID = "150058"
 BASE = "https://bbs.nga.cn"
-STATE_PATH = BASE_DIR / "wolf_monitor_state.json"
-LOG_PATH = BASE_DIR / "wolf_monitor.log"
+STATE_PATH = runtime_path(BASE_DIR, "state", "wolf_monitor_state.json")
+LOG_PATH = runtime_path(BASE_DIR, "logs", "wolf_monitor.log")
 COOKIE_TTL_SEC = 1500
 
 _SSL_CTX = ssl.create_default_context()
@@ -65,6 +68,7 @@ def _get_custom_nga_cookie() -> str:
 def log(msg: str) -> None:
     line = f"[{datetime.datetime.now():%Y-%m-%d %H:%M:%S}] [NGA狼楼] {msg}"
     try:
+        Path(LOG_PATH).parent.mkdir(parents=True, exist_ok=True)
         with open(LOG_PATH, "a", encoding="utf-8") as f:
             f.write(line + "\n")
     except Exception:
@@ -314,10 +318,12 @@ def save_state(state: dict, path: Path = STATE_PATH) -> None:
         "last_page": max(1, int(state.get("last_page", 1))),
         "seen": [int(x) for x in (state.get("seen") or [])][-200:],
     }
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 def push_serverchan(title: str, desp: str) -> tuple[bool, str]:
+    desp = mobile_markdown(desp)
     key = _get_serverchan_key()
     if not key:
         print(f"[NGA狼楼·未配置KEY仅打印] {title}\n{desp}", flush=True)

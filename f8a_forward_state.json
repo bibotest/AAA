@@ -1,0 +1,53 @@
+{
+  "version": "V4.2",
+  "strategy_name": "F8-A 动态持仓名额限制（正常5只 / 回撤>=10%限2只 / 收窄<=5%恢复）",
+  "price_basis": "db_backward_adjusted",
+  "frozen_params": {
+    "low60_cap": 1.25,
+    "market_gate": "000852.SH > MA20",
+    "max_daily_picks": 2,
+    "max_slots": 5,
+    "dd_slots": 2,
+    "per_slot_pct": 0.16,
+    "dd_trigger": 0.1,
+    "dd_recover": 0.05,
+    "hard_sl": 0.08,
+    "max_hold_days": 60,
+    "cost_one_way": 0.0015,
+    "profit_lock": null
+  },
+  "start_date": "2026-12-23",
+  "last_date": "2026-12-23",
+  "initial_capital": 100000.0,
+  "cash": 100000.0,
+  "equity": 100000.0,
+  "nav": 1.0,
+  "peak_nav": 1.0,
+  "drawdown_pct": 0.0,
+  "in_throttle": false,
+  "active_slots": 5,
+  "csi1000_above_ma20": false,
+  "positions": {},
+  "pending_candidates": [],
+  "nav_history": [
+    {
+      "date": "2026-12-23",
+      "nav": 1.0,
+      "equity": 100000.0,
+      "cash": 100000.0,
+      "positions_cnt": 0,
+      "drawdown_pct": 0.0,
+      "in_throttle": false,
+      "active_slots": 5
+    }
+  ],
+  "closed_trades": [],
+  "daily_log": [
+    {
+      "date": "2026-12-23",
+      "events": [
+        "前瞻账户初始化完成（等待下一交易日信号执行）"
+      ]
+    }
+  ]
+}

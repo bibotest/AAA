@@ -5,7 +5,7 @@ V4.0 本地网页版复盘台生成器（输出单文件自包含 review_dashboa
 内置 5 大模块：
   1) 20 日东财概念板块热度日历（7 档色阶矩阵 + 持仓/池哥哥池板块自动高亮 + 悬停详情）
   2) 正在发酵热点雷达（多源聚合卡片 + 正在升温 Δ1h +N + 独立报道数 + 命中持仓）
-  3) 个股量价图表（全周期：15s/60s/300s 逐笔分时 + 1m/5m/15m/30m/60m/日K/周K/月K + 红买绿卖金额堆叠柱 + 滚轮缩放/拖拽平移 + MA55 生命线）
+  3) 个股量价图表（全周期：15s/60s/300s 逐笔分时 + 1m/5m/15m/30m/60m/日K/周K/月K + 红买绿卖金额堆叠柱（方向估算） + 滚轮缩放/拖拽平移 + MA55 生命线）
   4) 今日持仓与观察池（自动读取 position_history.json / watchlist.json / chi_pool.json）
   5) 数据源健康监控（东财 / 财联社 / 海外 RSS / X List 预留位状态）
 """
@@ -75,13 +75,27 @@ def collect_local_review_context(repo_dir: str) -> dict[str, Any]:
                     cost_val = float(info.get("cost") or 0.0)
                     if cost_val <= 0 and sym in weighted_cost and weighted_cost[sym][1] > 0:
                         cost_val = round(weighted_cost[sym][0] / weighted_cost[sym][1], 4)
+                    first_seen = str(info.get("opened_date") or "").strip()
+                    if not first_seen:
+                        for vd in valid_dates:
+                            vp = (pos_hist.get(vd) or {}).get("positions") or {}
+                            if isinstance(vp.get(sym), dict) and int(vp[sym].get("shares") or 0) > 0:
+                                first_seen = vd
+                                break
                     holdings.append({
                         "symbol": sym,
                         "name": str(info.get("name") or sym),
                         "shares": shares,
                         "cost": cost_val,
+                        "cost_stop_8": round(cost_val * 0.92, 4) if cost_val > 0 else None,
                         "weight_pct": float(info.get("weight_pct") or 0.0),
+                        "snap_date": latest_pos_date,
+                        "snap_price": round(
+                            (float(account_summary.get("total_assets") or 0.0) * float(info.get("weight_pct") or 0.0) / 100.0) / shares,
+                            4,
+                        ) if (float(account_summary.get("total_assets") or 0.0) > 0 and float(info.get("weight_pct") or 0.0) > 0 and shares > 0) else 0.0,
                         "opened_date": str(info.get("opened_date") or ""),
+                        "since_date": first_seen,
                     })
 
     wl_items: list[dict[str, Any]] = []
@@ -140,6 +154,23 @@ def collect_local_review_context(repo_dir: str) -> dict[str, Any]:
             except Exception:
                 push_count = 0
 
+    sync_warnings: list[str] = []
+    try:
+        import config as _cfg
+        from aaa_core.position_history import load_effective_holdings as _wdb_check_sync
+        _, _, _, sync_warnings = _wdb_check_sync(
+            getattr(_cfg, "HOLDINGS", []),
+            getattr(_cfg, "POSITION_SHARES", {}),
+            getattr(_cfg, "POSITION_WEIGHTS", {}),
+            path=os.path.join(repo_dir, "position_history.json"),
+            warn=False,
+        )
+    except Exception:
+        sync_warnings = []
+
+    f8a_state = _load_json_safe(os.path.join(repo_dir, "f8a_forward_state.json"), {})
+    d_trend_pool = _load_json_safe(os.path.join(repo_dir, "d_strong_trend_pool.json"), {})
+
     return {
         "latest_pos_date": latest_pos_date,
         "account_summary": account_summary,
@@ -147,6 +178,9 @@ def collect_local_review_context(repo_dir: str) -> dict[str, Any]:
         "watchlist": wl_items,
         "chi_pool": chi_items,
         "push_count": push_count,
+        "sync_warnings": sync_warnings,
+        "f8a": f8a_state if isinstance(f8a_state, dict) else {},
+        "d_trend": d_trend_pool if isinstance(d_trend_pool, dict) else {},
     }
 
 
@@ -451,14 +485,30 @@ def render_dashboard_html(
   </section>
 
   <section id="tab-review" class="panel">
+    <div class="card">
+      <div class="card-head">
+        <h2 class="card-title">当前实盘持仓 · 风控与多周期坐标</h2>
+        <span class="card-note" id="pos-date-note"></span>
+      </div>
+      <div class="cal-scroll" id="holdings-box"></div>
+    </div>
     <div class="grid-2">
       <div class="card">
         <div class="card-head">
-          <h2 class="card-title">当前持仓快照</h2>
-          <span class="card-note" id="pos-date-note"></span>
+          <h2 class="card-title">F8-A 量化波段前瞻模拟账户（冻结参数）</h2>
+          <span class="card-note" id="f8a-note">独立前瞻 · 正常5槽 / 回撤10%限2槽</span>
         </div>
-        <div id="holdings-box"></div>
+        <div id="f8a-box"></div>
       </div>
+      <div class="card">
+        <div class="card-head">
+          <h2 class="card-title">D 强趋势观察池（Close ≤ MA20×1.15）</h2>
+          <span class="card-note" id="dtrend-note">独立人工观察 · 不混入 F8-A</span>
+        </div>
+        <div id="dtrend-box"></div>
+      </div>
+    </div>
+    <div class="grid-2">
       <div class="card">
         <div class="card-head">
           <h2 class="card-title">明日观察池（watchlist.json）</h2>
@@ -466,13 +516,13 @@ def render_dashboard_html(
         </div>
         <div id="watchlist-box"></div>
       </div>
-    </div>
-    <div class="card">
-      <div class="card-head">
-        <h2 class="card-title">池哥哥策略池（chi_pool.json）</h2>
-        <span class="card-note">自动参与板块高亮与新闻关联</span>
+      <div class="card">
+        <div class="card-head">
+          <h2 class="card-title">池哥哥策略池（chi_pool.json）</h2>
+          <span class="card-note">自动参与板块高亮与新闻关联</span>
+        </div>
+        <div id="chi-box"></div>
       </div>
-      <div id="chi-box"></div>
     </div>
   </section>
 
@@ -650,7 +700,7 @@ function renderFeedList() {{
 renderFeedFilters();
 renderFeedList();
 
-// 3. 个股全周期 K 线 + 红买绿卖金额堆叠柱 + 滚轮缩放 & 拖拽平移
+// 3. 个股全周期 K 线 + 红买绿卖金额堆叠柱（方向估算） + 滚轮缩放 & 拖拽平移
 const chartCache = DATA.charts || {{}};
 let curCode = Object.keys(chartCache)[0] || "300508";
 let curPeriod = "60s";
@@ -1055,25 +1105,41 @@ if (chartCache[curCode] && chartCache[curCode].periods) {{
   const rv = DATA.review || {{}};
   const acc = rv.account_summary || {{}};
   const accTxt = acc.total_assets ? ` · 总资产 ¥${{Number(acc.total_assets).toLocaleString()}}（仓位 ${{acc.position_pct || '-'}}%）` : "";
+  const warnTxt = (rv.sync_warnings && rv.sync_warnings.length) ? " · ⚠️ 跨设备持仓差异已自动以快照为准" : "";
   document.getElementById("pos-date-note").textContent = rv.latest_pos_date
-    ? `快照日：${{rv.latest_pos_date}}${{accTxt}} · 今日推送 ${{rv.push_count || 0}} 条` : "未检测到 position_history.json";
+    ? `快照日：${{rv.latest_pos_date}}${{accTxt}} · 今日推送 ${{rv.push_count || 0}} 条${{warnTxt}}` : "未检测到 position_history.json";
   const hBox = document.getElementById("holdings-box");
   if (!rv.holdings || !rv.holdings.length) hBox.innerHTML = `<div class="empty">暂无持仓记录</div>`;
   else {{
-    hBox.innerHTML = `<table class="simple"><thead><tr><th>标的</th><th>数量</th><th>合并成本</th><th>最新价</th><th>当日涨跌</th><th>浮盈参考</th><th>看图</th></tr></thead><tbody>` +
+    const fmtPx = (v, dec) => (v != null && Number(v) > 0) ? Number(v).toFixed(dec) : "-";
+    const fmtMa = (label, val, px, dec) => {{
+      if (val == null || Number(val) <= 0) return `<span style="color:#64748b">${{label}}:-</span>`;
+      const ok = px > 0 && px >= Number(val);
+      return `<span style="color:${{ok ? '#22c55e' : '#ef4444'}}">${{label}}:${{Number(val).toFixed(dec)}}</span>`;
+    }};
+    hBox.innerHTML = `<table class="simple"><thead><tr><th>标的/仓位</th><th>数量</th><th>券商摊薄成本 / -8%参考</th><th>最新价 / 涨跌</th><th>浮盈 (峰值/回吐)</th><th>多周期MA55 &amp; 10日低</th><th>风控状态</th><th>看图</th></tr></thead><tbody>` +
       rv.holdings.map(h => {{
         const d = String(h.symbol || "").replace(/\\D/g, "");
         const dec = (h.price || h.cost || 10) < 5 ? 3 : 2;
-        const costStr = h.cost > 0 ? h.cost.toFixed(dec) : "-";
-        const priceStr = h.price > 0 ? h.price.toFixed(dec) : "-";
+        const costStr = fmtPx(h.cost, dec);
+        const stopStr = fmtPx(h.cost_stop_8, dec);
+        const wtStr = h.weight_pct > 0 ? ` · ${{Number(h.weight_pct).toFixed(1)}}%` : "";
+        const priceStr = fmtPx(h.price, dec);
         const pctStr = h.pct != null ? `<span class="${{h.pct >= 0 ? 'c-up' : 'c-down'}}">${{h.pct >= 0 ? '+' : ''}}${{Number(h.pct).toFixed(2)}}%</span>` : "-";
         let pnlStr = "-";
         if (h.cost > 0 && h.price > 0) {{
           const pnl = (h.price - h.cost) * h.shares;
           const pnlPct = ((h.price / h.cost) - 1) * 100;
-          pnlStr = `<span class="${{pnl >= 0 ? 'c-up' : 'c-down'}}">${{pnl >= 0 ? '+' : ''}}${{pnl.toFixed(0)}} (${{pnlPct >= 0 ? '+' : ''}}${{pnlPct.toFixed(1)}}%)</span>`;
+          const peakTxt = (h.peak_pnl_pct != null)
+            ? `<div style="font-size:11px;color:#94a3b8">峰${{h.peak_pnl_pct >= 0 ? '+' : ''}}${{Number(h.peak_pnl_pct).toFixed(1)}}% / 吐${{Number(h.pullback_pct || 0).toFixed(1)}}%</div>`
+            : "";
+          pnlStr = `<span class="${{pnl >= 0 ? 'c-up' : 'c-down'}}">${{pnl >= 0 ? '+' : ''}}${{pnl.toFixed(0)}} (${{pnlPct >= 0 ? '+' : ''}}${{pnlPct.toFixed(1)}}%)</span>${{peakTxt}}`;
         }}
-        return `<tr><td><strong>${{esc(h.name)}}</strong> <span style="color:#94a3b8;font-size:11.5px">${{esc(d)}}</span></td><td>${{h.shares}}</td><td>${{costStr}}</td><td>${{priceStr}}</td><td>${{pctStr}}</td><td>${{pnlStr}}</td><td><button class="chip" onclick="jumpToChart('${{d}}')">量价图</button></td></tr>`;
+        const maHtml = `<div style="font-size:11.5px;line-height:1.45">${{fmtMa('15m', h.ma55_15m, h.price, dec)}} · ${{fmtMa('60m', h.ma55_60m, h.price, dec)}}<br>${{fmtMa('日55', h.ma55_day, h.price, dec)}} · ${{fmtMa('10低', h.l10, h.price, dec)}}</div>`;
+        const alerts = (h.risk_alerts && h.risk_alerts.length)
+          ? h.risk_alerts.map(a => `<span style="display:inline-block;margin:1px 3px 1px 0;padding:1px 5px;border-radius:4px;background:rgba(148,163,184,.16);font-size:11px">${{esc(a)}}</span>`).join("")
+          : `<span style="color:#22c55e;font-size:11.5px">🟢正常</span>`;
+        return `<tr><td><strong>${{esc(h.name)}}</strong> <span style="color:#94a3b8;font-size:11.5px">${{esc(d)}}${{wtStr}}</span></td><td>${{h.shares}}</td><td>${{costStr}}<div style="font-size:11px;color:#f59e0b">止:${{stopStr}}</div></td><td>${{priceStr}} ${{pctStr}}</td><td>${{pnlStr}}</td><td>${{maHtml}}</td><td>${{alerts}}</td><td><button class="chip" onclick="jumpToChart('${{d}}')">量价图</button></td></tr>`;
       }}).join("") + `</tbody></table>`;
   }}
   const wBox = document.getElementById("watchlist-box");
@@ -1094,6 +1160,67 @@ if (chartCache[curCode] && chartCache[curCode].periods) {{
         const d = String(c.symbol || "").replace(/\\D/g, "");
         return `<button class="chip" onclick="jumpToChart('${{d}}')"><strong>${{esc(c.name)}}</strong> ${{esc(c.symbol)}} ${{c.theme ? '· ' + esc(c.theme) : ''}}</button>`;
       }}).join("") + `</div>`;
+  }}
+  // 4.1 F8-A 量化波段前瞻模拟账户
+  const f8Box = document.getElementById("f8a-box");
+  const f8 = rv.f8a || {{}};
+  if (!f8.last_date) {{
+    f8Box.innerHTML = `<div class="empty">暂未生成 f8a_forward_state.json，请运行：<code>python forward_f8a_engine.py</code></div>`;
+  }} else {{
+    const modeTag = f8.in_throttle
+      ? `<span class="pill warn">防守档 · 限${{f8.active_slots || 2}}槽</span>`
+      : `<span class="pill ok">正常档 · 限${{f8.active_slots || 5}}槽</span>`;
+    const gateTag = f8.csi1000_above_ma20
+      ? `<span class="pill ok">中证1000&gt;MA20(开)</span>`
+      : `<span class="pill warn">中证1000≤MA20(关)</span>`;
+    document.getElementById("f8a-note").textContent = `最新日 ${{f8.last_date}} · 起始 ${{f8.start_date || '-'}} · 独立研究口径`;
+    const posEntries = Object.entries(f8.positions || {{}});
+    const posHtml = posEntries.length
+      ? `<table class="simple"><thead><tr><th>模拟持仓</th><th>入场/现价</th><th>浮盈</th><th>止损/MA55</th><th>状态</th></tr></thead><tbody>` +
+        posEntries.map(([sym, p]) => {{
+          const d = String(sym).replace(/[^0-9]/g, "");
+          const pnl = Number(p.pnl_pct || 0);
+          return `<tr><td><button class="chip" onclick="jumpToChart('${{d}}')">${{esc(p.name)}} ${{esc(d)}}</button></td><td>${{Number(p.entry_px).toFixed(2)}} / ${{Number(p.last_close).toFixed(2)}}</td><td><span class="${{pnl >= 0 ? 'c-up' : 'c-down'}}">${{pnl >= 0 ? '+' : ''}}${{pnl.toFixed(2)}}%</span></td><td>${{Number(p.sl_px || 0).toFixed(2)}} / ${{p.ma55 ? Number(p.ma55).toFixed(2) : '-'}}</td><td>${{p.pending_exit ? '🔴明日开盘卖' : `持有${{p.hold_days || 0}}天`}}</td></tr>`;
+        }}).join("") + `</tbody></table>`
+      : `<div style="font-size:12.5px;color:#64748b;padding:8px 0">当前模拟空仓（现金 ¥${{Number(f8.cash || 0).toLocaleString()}}）</div>`;
+    const pend = f8.pending_candidates || [];
+    const pendHtml = pend.length
+      ? `<div style="margin-top:10px;font-size:12.5px"><strong>明日锁定 Top2 候选：</strong> ` +
+        pend.map(c => {{
+          const d = String(c.symbol || "").replace(/[^0-9]/g, "");
+          return `<button class="chip" onclick="jumpToChart('${{d}}')">${{esc(c.name)}} ${{esc(d)}} (${{Number(c.pct) >= 0 ? '+' : ''}}${{Number(c.pct).toFixed(1)}}%)</button>`;
+        }}).join(" ") + `</div>`
+      : `<div style="margin-top:10px;font-size:12.5px;color:#64748b">明日 F8-A 候选：0 只${{f8.csi1000_above_ma20 ? '' : '（中证1000门禁关闭）'}}</div>`;
+    f8Box.innerHTML = `
+      <div class="filter-bar" style="margin-bottom:8px">
+        <span class="pill">净值 <strong>${{Number(f8.nav || 1).toFixed(4)}}</strong></span>
+        <span class="pill">回撤 <strong>${{Number(f8.drawdown_pct || 0).toFixed(2)}}%</strong></span>
+        ${{modeTag}} ${{gateTag}}
+        <span class="pill">已平仓 ${{(f8.closed_trades || []).length}} 笔</span>
+      </div>
+      ${{posHtml}}
+      ${{pendHtml}}
+    `;
+  }}
+
+  // 4.2 D 强趋势观察池（Close <= MA20*1.15）
+  const dBox = document.getElementById("dtrend-box");
+  const dt = rv.d_trend || {{}};
+  const dPicks = dt.latest_picks || [];
+  const dStats = dt.stats || {{}};
+  if (dt.latest_date) {{
+    const s5 = dStats.eval_5d_cnt ? ` · 5日后验(${{dStats.eval_5d_cnt}}笔): 均${{dStats.avg_5d_pct >= 0 ? '+' : ''}}${{dStats.avg_5d_pct}}% 胜${{dStats.win_5d_pct}}%` : "";
+    document.getElementById("dtrend-note").textContent = `最新日 ${{dt.latest_date}} · 共 ${{dPicks.length}} 只${{s5}}`;
+  }}
+  if (!dPicks.length) {{
+    dBox.innerHTML = `<div class="empty">${{dt.latest_date ? `${{dt.latest_date}} 当日无满足 D 强趋势条件的标的` : '暂未生成 d_strong_trend_pool.json'}}</div>`;
+  }} else {{
+    dBox.innerHTML = `<table class="simple"><thead><tr><th>标的</th><th>涨幅</th><th>量比/额</th><th>距MA20 / 60低</th><th>标签</th><th>看图</th></tr></thead><tbody>` +
+      dPicks.slice(0, 10).map(c => {{
+        const d = String(c.symbol || "").replace(/[^0-9]/g, "");
+        const tag = c.also_in_f8a ? `<span class="pill ok">同时命中F8-A</span>` : `<span class="pill">强趋势D</span>`;
+        return `<tr><td><strong>${{esc(c.name)}}</strong> <span style="color:#94a3b8;font-size:11.5px">${{esc(d)}}</span></td><td class="c-up">+${{Number(c.pct).toFixed(2)}}%</td><td>${{Number(c.vr20).toFixed(1)}}x / ${{Number(c.amt_yi).toFixed(1)}}亿</td><td>+${{Number(c.ma20_dist_pct).toFixed(1)}}% / +${{Number(c.low60_dist_pct).toFixed(1)}}%</td><td>${{tag}}</td><td><button class="chip" onclick="jumpToChart('${{d}}')">量价图</button></td></tr>`;
+      }}).join("") + `</tbody></table>`;
   }}
 }})();
 
@@ -1121,6 +1248,207 @@ function jumpToChart(code) {{
 """
 
 
+
+def _tx_to_db_sym(tx: str) -> tuple[str, bool]:
+    s = str(tx or "").strip().lower()
+    digits = "".join(ch for ch in s if ch.isdigit())
+    if not digits:
+        return s.upper(), False
+    if s.startswith("sh") or digits.startswith(("5", "6", "9")):
+        return f"{digits}.SH", digits.startswith("5")
+    return f"{digits}.SZ", digits.startswith("1")
+
+
+def _calc_ma_from_bars(bars: list[dict[str, Any]] | None, window: int = 55) -> float | None:
+    if not bars:
+        return None
+    last = bars[-1]
+    if isinstance(last, dict) and last.get("ma55") is not None:
+        try:
+            v = float(last["ma55"])
+            if v > 0:
+                return round(v, 4)
+        except Exception:
+            pass
+    closes = []
+    for b in bars:
+        if isinstance(b, dict) and b.get("c") is not None:
+            try:
+                v = float(b["c"])
+                if v > 0:
+                    closes.append(v)
+            except Exception:
+                pass
+    if len(closes) >= window:
+        return round(sum(closes[-window:]) / window, 4)
+    return None
+
+
+def enrich_holdings_risk_metrics(
+    holdings: list[dict[str, Any]],
+    db_path: str | None = None,
+    charts_map: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    """为实盘持仓补齐：最新价、-8%止损触发参考价、建仓后最高浮盈与回吐、15m/60m/日MA55、前10日低点与风控状态。"""
+    import sqlite3 as _sqlite3
+
+    charts_map = charts_map or {}
+    conn = None
+    if db_path and os.path.exists(db_path):
+        try:
+            conn = _sqlite3.connect(db_path)
+        except Exception:
+            conn = None
+
+    try:
+        for h in holdings:
+            sym_raw = str(h.get("symbol") or h.get("tx_code") or "")
+            digits = "".join(ch for ch in sym_raw if ch.isdigit())
+            db_sym, is_etf = _tx_to_db_sym(sym_raw)
+            cnode = charts_map.get(digits) or {}
+            periods = cnode.get("periods") or {}
+
+            # 1) 最新价与涨跌幅（优先图表最新根，其次本地库）
+            price = float(h.get("price") or 0.0)
+            pct = h.get("pct")
+            for pk in ("60s", "15m", "day"):
+                s = periods.get(pk)
+                if isinstance(s, dict) and s.get("ok") and s.get("bars"):
+                    lb = s["bars"][-1]
+                    if price <= 0 and float(lb.get("c") or 0.0) > 0:
+                        price = float(lb["c"])
+                    if pct is None and lb.get("pct") is not None:
+                        pct = float(lb["pct"])
+                    if price > 0:
+                        break
+
+            # 2) 从本地库读取日线计算 日MA55、前10日低点、建仓后最高价
+            ma55_day = _calc_ma_from_bars((periods.get("day") or {}).get("bars"), 55)
+            ma55_60m = _calc_ma_from_bars((periods.get("60m") or {}).get("bars"), 55)
+            ma55_15m = _calc_ma_from_bars((periods.get("15m") or {}).get("bars"), 55)
+            l10 = None
+            max_high = None
+
+            if conn is not None:
+                table = "etf_daily_bars" if is_etf else "daily_bars"
+                try:
+                    rows = conn.execute(
+                        f"SELECT trade_date, high, low, close FROM {table} WHERE symbol=? ORDER BY trade_date DESC LIMIT 80",
+                        (db_sym,),
+                    ).fetchall()
+                except Exception:
+                    rows = []
+                if rows:
+                    rows.reverse()  # chronological
+                    db_last_c = float(rows[-1][3] or 0.0)
+                    snap_px = float(h.get("snap_price") or 0.0)
+                    if price <= 0 and snap_px > 0:
+                        price = snap_px
+                    elif price <= 0 and db_last_c > 0:
+                        price = db_last_c
+                    if pct is None and len(rows) >= 2 and float(rows[-2][3] or 0.0) > 0:
+                        pct = round((db_last_c / float(rows[-2][3]) - 1.0) * 100.0, 2)
+
+                    # 优先用同日快照价 vs 库内同日收盘价识别复权系数（偏差>2%）；无同日匹配时仅在超出20cm涨跌(>22%)才兜底折算
+                    snap_dt = str(h.get("snap_date") or "").strip()
+                    scale = 1.0
+                    if snap_px > 0 and snap_dt:
+                        same_row = next((r for r in rows if str(r[0]) == snap_dt), None)
+                        if same_row and float(same_row[3] or 0.0) > 0:
+                            same_c = float(same_row[3])
+                            if abs(snap_px / same_c - 1.0) > 0.02:
+                                scale = snap_px / same_c
+                    if scale == 1.0 and price > 0 and db_last_c > 0 and abs(price / db_last_c - 1.0) > 0.22:
+                        scale = price / db_last_c
+                    closes = [float(r[3]) * scale for r in rows if r[3] is not None and float(r[3]) > 0]
+                    if ma55_day is None and len(closes) >= 55:
+                        ma55_day = round(sum(closes[-55:]) / 55.0, 4)
+                    if len(rows) >= 2:
+                        prev10 = [float(r[2]) * scale for r in rows[-11:-1] if r[2] is not None and float(r[2]) > 0]
+                        if prev10:
+                            l10 = round(min(prev10), 4)
+
+                    since_dt = str(h.get("opened_date") or h.get("since_date") or "").strip()
+                    since_highs = [
+                        float(r[1]) * scale for r in rows
+                        if (not since_dt or str(r[0]) >= since_dt) and r[1] is not None and float(r[1]) > 0
+                    ]
+                    if not since_highs:
+                        since_highs = [float(r[1]) * scale for r in rows[-20:] if r[1] is not None and float(r[1]) > 0]
+                    if since_highs:
+                        max_high = max(since_highs)
+
+                # 尝试从本地分钟库补齐 60m / 15m MA55（若图表未预抓）
+                for period_tag, attr_val in (("60m", ma55_60m), ("15m", ma55_15m)):
+                    if attr_val is not None:
+                        continue
+                    for tbl in ("minute_bars", "etf_minute_bars"):
+                        try:
+                            mrows = conn.execute(
+                                f"SELECT close FROM {tbl} WHERE symbol=? AND period=? ORDER BY bar_time DESC LIMIT 55",
+                                (db_sym, period_tag),
+                            ).fetchall()
+                            if len(mrows) >= 55:
+                                mvals = [float(x[0]) for x in mrows if x[0] is not None and float(x[0]) > 0]
+                                if len(mvals) == 55:
+                                    m_last = mvals[0]
+                                    if scale != 1.0 and db_last_c > 0 and abs(m_last / db_last_c - 1.0) <= 0.15:
+                                        m_scale = scale
+                                    elif price > 0 and m_last > 0 and abs(price / m_last - 1.0) > 0.22:
+                                        m_scale = price / m_last
+                                    else:
+                                        m_scale = 1.0
+                                    m_avg = round((sum(mvals) / 55.0) * m_scale, 4)
+                                    if period_tag == "60m":
+                                        ma55_60m = m_avg
+                                    else:
+                                        ma55_15m = m_avg
+                                    break
+                        except Exception:
+                            continue
+
+            if price > 0:
+                max_high = max(max_high, price) if max_high is not None else price
+
+            cost = float(h.get("cost") or 0.0)
+            cost_stop_8 = round(cost * 0.92, 4) if cost > 0 else None
+            peak_pnl_pct = round((max_high / cost - 1.0) * 100.0, 2) if (cost > 0 and max_high and max_high > 0) else None
+            pullback_pct = round((1.0 - price / max_high) * 100.0, 2) if (price > 0 and max_high and max_high > 0) else None
+
+            alerts: list[str] = []
+            if cost > 0 and price > 0:
+                if price <= cost * 0.92:
+                    alerts.append("🔴低于摊薄成本-8%参考")
+                elif price <= cost * 0.95:
+                    alerts.append("🟠接近摊薄成本-8%参考")
+            if peak_pnl_pct is not None and pullback_pct is not None and peak_pnl_pct >= 15.0 and pullback_pct >= 8.0:
+                alerts.append(f"🟠浮盈回吐{pullback_pct:.1f}%")
+            if ma55_day and price > 0 and price < ma55_day:
+                alerts.append("🔴破日MA55")
+            if l10 and price > 0 and price < l10:
+                alerts.append("🔴破10日低")
+            if ma55_60m and price > 0 and price < ma55_60m:
+                alerts.append("🟡破60mMA55")
+            if ma55_15m and price > 0 and price < ma55_15m:
+                alerts.append("⚪破15mMA55")
+
+            h["price"] = round(price, 4) if price > 0 else 0.0
+            h["pct"] = pct
+            h["cost_stop_8"] = cost_stop_8
+            h["ma55_15m"] = ma55_15m
+            h["ma55_60m"] = ma55_60m
+            h["ma55_day"] = ma55_day
+            h["l10"] = l10
+            h["max_high"] = round(max_high, 4) if max_high else None
+            h["peak_pnl_pct"] = peak_pnl_pct
+            h["pullback_pct"] = pullback_pct
+            h["risk_alerts"] = alerts
+    finally:
+        if conn is not None:
+            conn.close()
+    return holdings
+
+
 def build_and_save_dashboard(
     *,
     repo_dir: str,
@@ -1132,21 +1460,13 @@ def build_and_save_dashboard(
     max_rows: int = 25,
     serve_mode: bool = False,
 ) -> str:
-    from radar_hub import build_calendar_matrix, build_fermenting_clusters
+    from aaa_core.radar_hub import build_calendar_matrix, build_fermenting_clusters
 
     cal = build_calendar_matrix(db_path, days=days, max_rows=max_rows)
     clusters = build_fermenting_clusters(db_path, hours=24, limit=30)
     review_ctx = collect_local_review_context(repo_dir)
     charts_map = prefetched_charts or {}
-    for h in review_ctx.get("holdings") or []:
-        d = "".join(ch for ch in str(h.get("symbol") or "") if ch.isdigit())
-        cnode = charts_map.get(d) or {}
-        periods = cnode.get("periods") or {}
-        series = periods.get("day") or periods.get("60s") or periods.get("15m")
-        if isinstance(series, dict) and series.get("ok") and series.get("bars"):
-            last_bar = series["bars"][-1]
-            h["price"] = float(last_bar.get("c") or 0.0)
-            h["pct"] = float(last_bar.get("pct") or 0.0)
+    enrich_holdings_risk_metrics(review_ctx.get("holdings") or [], db_path=db_path, charts_map=charts_map)
     html_text = render_dashboard_html(
         calendar_data=cal,
         fermenting_clusters=clusters,

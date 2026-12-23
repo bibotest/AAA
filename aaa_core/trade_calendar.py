@@ -7,7 +7,9 @@ import urllib.request
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-BASE_DIR = Path(__file__).resolve().parent
+from aaa_core.paths import ROOT
+
+BASE_DIR = ROOT
 DEFAULT_CACHE_DIR = BASE_DIR / "minute_cache"
 
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
