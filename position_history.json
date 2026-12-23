@@ -51,5 +51,60 @@
         "weight_pct": 5.5
       }
     }
+  },
+  "2026-12-23": {
+    "source": "broker_statement_2026-12-23",
+    "note": "金元证券(**7699) + 中天国富(**0335) 2026-12-23 收盘合并实盘快照",
+    "total_assets": 325539.88,
+    "market_value": 241233.60,
+    "cash": 84305.78,
+    "position_pct": 74.1,
+    "accounts": {
+      "金元证券(**7699)": {
+        "total_assets": 198062.61,
+        "market_value": 125722.60,
+        "cash": 72340.01,
+        "position_pct": 63.5,
+        "positions": {
+          "sz300508": {"name": "维宏股份", "shares": 800, "cost": 58.400},
+          "sh588170": {"name": "科创半导ETF", "shares": 56000, "cost": 0.867},
+          "sz300461": {"name": "田中精机", "shares": 400, "cost": 53.775},
+          "sz159952": {"name": "创业板ETF(159952)", "shares": 13300, "cost": 1.546}
+        }
+      },
+      "中天国富(**0335)": {
+        "total_assets": 127477.27,
+        "market_value": 115511.00,
+        "cash": 11965.77,
+        "position_pct": 90.6,
+        "positions": {
+          "sz300508": {"name": "维宏股份", "shares": 1100, "cost": 57.866},
+          "sz300461": {"name": "田中精机", "shares": 1000, "cost": 55.552}
+        }
+      }
+    },
+    "positions": {
+      "sz300508": {
+        "name": "维宏股份",
+        "shares": 1900,
+        "weight_pct": 33.27,
+        "opened_date": "2026-12-23"
+      },
+      "sz300461": {
+        "name": "田中精机",
+        "shares": 1400,
+        "weight_pct": 22.71
+      },
+      "sh588170": {
+        "name": "科创半导ETF",
+        "shares": 56000,
+        "weight_pct": 12.56
+      },
+      "sz159952": {
+        "name": "创业板ETF(159952)",
+        "shares": 13300,
+        "weight_pct": 5.56
+      }
+    }
   }
 }

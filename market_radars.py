@@ -38,21 +38,21 @@ NATIONAL_TEAM_ETFS = [
 
 CLS_KEYWORDS = (
     "证监会", "中央汇金", "汇金", "稳市", "平准", "国家队",
-    "降准", "降息", "政治局", "央行", "关税", "美联储",
+    "降准", "中国人民银行", "中国央行", "中央政治局", "对华关税", "特别国债",
     "光模块", "CPO", "算力", "英伟达", "NVDA", "OpenAI", "大模型", "砍单",
-    "半导体", "光刻机", "ASML", "芯片", "流片", "法案", "出口管制", "实体清单",
-    "机器人", "具身智能", "工业母机", "绕线机", "特斯拉", "科创50", "创业板",
+    "半导体", "光刻机", "ASML", "流片", "出口管制", "实体清单",
+    "机器人", "具身智能", "工业母机", "绕线机", "特斯拉", "科创50",
 )
 
-_AI_HW_TERMS = ("英伟达", "NVDA", "光模块", "CPO", "算力", "OpenAI", "大模型", "GPU", "AI芯片", "推理", "Ada")
-_AI_BEAR_TERMS = ("砍单", "削减", "下调", "推迟", "降本", "硬件投入", "减少硬件", "推理效率", "需求放缓", "禁售", "出口管制", "反垄断")
-_SEMI_TERMS = ("光刻机", "ASML", "半导体", "芯片", "晶圆", "流片", "EDA", "刻蚀")
-_SEMI_BEAR_TERMS = ("限制", "禁令", "法案", "制裁", "断供", "收紧", "实体清单", "管制", "加征关税", "封锁")
-_MACRO_BEAR_TERMS = ("加征关税", "提高关税", "美联储加息", "通胀超预期", "地缘冲突", "全面制裁", "黑天鹅")
-_POLICY_BULL_TERMS = ("中央汇金", "汇金", "平准", "国家队", "降准", "降息", "政治局", "证监会", "央行")
-_POLICY_BULL_ACT = ("增持", "回购", "降准", "降息", "宽松", "稳市", "提振", "支持", "入市", "流动性")
-_IND_TERMS = ("英伟达", "光模块", "算力", "半导体", "机器人", "具身智能", "工业母机", "绕线机", "丝杠", "特斯拉", "中标")
-_IND_BULL_ACT = ("大单", "订单", "上调", "超预期", "突破", "量产", "收购", "扩产", "涨价", "业绩预增")
+_AI_HW_TERMS = ("英伟达", "NVDA", "光模块", "CPO", "算力", "OpenAI", "大模型", "GPU", "AI芯片", "推理")
+_AI_BEAR_TERMS = ("砍单", "削减资本开支", "下调指引", "推迟交付", "减少硬件投入", "需求放缓", "禁售", "出口管制", "反垄断调查")
+_SEMI_TERMS = ("光刻机", "ASML", "半导体", "晶圆", "流片", "EDA", "刻蚀")
+_SEMI_BEAR_TERMS = ("禁令", "制裁", "断供", "实体清单", "出口管制", "加征关税", "全面封锁")
+_MACRO_BEAR_TERMS = ("对华加征关税", "提高对华关税", "全面制裁", "黑天鹅")
+_POLICY_BULL_TERMS = ("中央汇金", "汇金", "平准基金", "国家队", "降准", "中央政治局", "证监会", "中国人民银行")
+_POLICY_BULL_ACT = ("增持", "降准", "宽松", "稳市", "提振股市", "入市", "流动性支持", "平准")
+_IND_TERMS = ("英伟达", "光模块", "算力", "半导体", "机器人", "具身智能", "工业母机", "绕线机", "丝杠", "特斯拉")
+_IND_BULL_ACT = ("大单", "订单超预期", "上调指引", "超预期", "量产", "扩产", "涨价", "业绩预增")
 _NEGATION_PATTERNS = (
     r"澄清", r"辟谣", r"不实", r"假消息", r"谣言",
     r"未收到", r"未接到", r"否认", r"并非", r"不存在",
@@ -375,19 +375,7 @@ def scan_overnight_major_news(now_bj: datetime | None = None, lookback_hours: fl
         t_str = datetime.fromtimestamp(ctime, BJ_TZ).strftime("%m-%d %H:%M") if ctime > 0 else ""
         _ingest("财联社", t_str, txt, ctime)
 
-    for it in _fetch_jin10_raw():
-        data_node = it.get("data") or {}
-        clean = re.sub(r"<[^>]+>", "", str(data_node.get("content") or data_node.get("title") or "")).strip()
-        t_raw = str(it.get("time") or "")
-        ts_val = 0.0
-        if len(t_raw) >= 19:
-            try:
-                ts_val = datetime.strptime(t_raw[:19], "%Y-%m-%d %H:%M:%S").replace(tzinfo=BJ_TZ).timestamp()
-            except Exception:
-                ts_val = 0.0
-        t_str = t_raw[5:16] if len(t_raw) >= 16 else ""
-        _ingest("金十", t_str, clean, ts_val)
-
+    # 已下线金十隔夜扫描（外汇/贵金属噪音过多且多空易误判），仅保留财联社主源
     return {"bearish": bearish[:6], "bullish": bullish[:6]}
 
 

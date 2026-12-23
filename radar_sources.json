@@ -1,0 +1,68 @@
+{
+  "proxy": "",
+  "eastmoney_sector": {
+    "enabled": true,
+    "top_n_backfill": 80,
+    "display_rows": 25,
+    "backfill_days": 20,
+    "extra_noise_keywords": [
+      "昨日", "连板", "涨停", "融资", "融券", "深股通", "沪股通", "富时", "标普",
+      "MSCI", "机构重仓", "基金重仓", "证金", "汇金", "中证", "上证", "深证",
+      "创业板综", "科创板", "百元股", "破净", "高股息", "低价股", "次新", "ST",
+      "转债", "标准普尔", "HS300", "QFII", "社保", "养老金", "预盈", "预增",
+      "股权转让", "参股", "回购", "摘帽", "送转", "举牌", "AB股", "AH股",
+      "茅指数", "宁组合", "北证50", "B股", "微盘股", "昨日首板", "昨日触板"
+    ]
+  },
+  "domestic_news": {
+    "cls": true,
+    "em_724": true,
+    "sina_724": true,
+    "jin10": false,
+    "cls_limit": 40
+  },
+  "rss_feeds": [],
+  "x_list_feeds": [],
+  "topic_rules": [
+    {
+      "topic": "半导体设备/光刻",
+      "sectors": ["光刻机", "半导体概念", "芯片概念", "科创半导"],
+      "keywords": ["asml", "duv", "euv", "光刻", "半导体", "晶圆", "流片", "刻蚀", "薄膜沉积", "tsmc", "台积电", "中芯", "semiconductor", "foundry", "wafer", "match法案", "芯片制造", "芯片设备"]
+    },
+    {
+      "topic": "存储/HBM",
+      "sectors": ["存储芯片", "HBM概念"],
+      "keywords": ["hbm", "dram", "nand", "sk hynix", "海力士", "美光", "micron", "存储芯片", "闪存", "ddr5", "trendforce"]
+    },
+    {
+      "topic": "AI算力/光模块",
+      "sectors": ["CPO概念", "算力概念", "光通信模块"],
+      "keywords": ["nvidia", "英伟达", "nvda", "blackwell", "rubin", "gpu", "光模块", "cpo", "1.6t", "800g", "算力", "液冷", "服务器", "capex", "数据中心"]
+    },
+    {
+      "topic": "AI大模型",
+      "sectors": ["AI智能体", "多模态AI", "AIGC概念"],
+      "keywords": ["openai", "anthropic", "claude", "gpt", "gemini", "deepseek", "llm", "大模型", "智能体", "agent", "reasoning", "推理模型"]
+    },
+    {
+      "topic": "机器人/减速器",
+      "sectors": ["人形机器人", "减速器", "工业母机"],
+      "keywords": ["人形机器人", "减速器", "丝杠", "具身智能", "optimus", "特斯拉机器人", "宇树", "工业母机", "绕线机", "灵巧手", "数控系统", "维宏"]
+    },
+    {
+      "topic": "商业航天/低空",
+      "sectors": ["商业航天", "低空经济", "卫星互联网"],
+      "keywords": ["商业航天", "星舰", "starlink", "星链", "火箭", "低空经济", "evtol", "卫星互联网", "spacex"]
+    },
+    {
+      "topic": "可控核聚变/量子",
+      "sectors": ["可控核聚变", "量子科技"],
+      "keywords": ["核聚变", "托卡马克", "量子计算", "量子科技", "quantum", "fusion"]
+    },
+    {
+      "topic": "宏观/政策稳市",
+      "sectors": ["沪深300", "科创50", "创业板"],
+      "keywords": ["中央汇金", "汇金", "平准", "国家队", "降准", "降息", "证监会", "关税", "tariff", "fed"]
+    }
+  ]
+}

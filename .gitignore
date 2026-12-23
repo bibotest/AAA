@@ -19,6 +19,8 @@ credentials.json
 /results/
 /backtest_results/
 *.tmp
+ashare_20y.zip
+review_dashboard.html
 
 # 运行日志、实盘持仓、复盘报告与分钟缓存产物按约定入库
 # 仅保留进程锁和临时目录忽略

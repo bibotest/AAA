@@ -54,6 +54,13 @@ from sector_radar import (
     load_low_pos_ma55_map,
     pick_board_leaders,
 )
+from global_strong_radar import (
+    detect_global_strong_signals,
+    fetch_lbc_benchmark_leaders,
+    fetch_market_rank_snapshot,
+    format_global_strong_alert,
+    format_lbc_benchmark_alert,
+)
 from sync_daily_minutes import run_daily_minute_review
 from market_radars import (
     NATIONAL_TEAM_ETFS,
@@ -417,6 +424,8 @@ def load_daily_state(date_str: str) -> dict:
         "last_alert_price": {},
         "last_risk_stop_pct": {},
         "open_pos_t": {},
+        "open_rev_t": {},
+        "global_radar_seen": [],
         "allocated_cash_pct": 0.0,
         "cls_last_id": 0,
         "jin10_last_id": "",
@@ -1352,7 +1361,7 @@ def run_monitor_loop() -> None:
     daily_state: dict = {}
     auction_snap: dict = {}
     live_trend_state: dict[str, dict] = {}
-    last_news_poll, last_nga_poll, last_sec_poll = 0.0, 0.0, 0.0
+    last_news_poll, last_nga_poll, last_sec_poll, last_global_poll, last_lbc_poll = 0.0, 0.0, 0.0, 0.0, 0.0
     sec_prev_pct: dict[str, float] = {}
     low_pos_ma55_map: dict[str, float] = {}
     premarket_attempt = 0.0
@@ -1713,7 +1722,7 @@ def run_monitor_loop() -> None:
                 cooldown=2400,
             )
 
-        # 雷达 2：财联社 + 金十数据 盘中实时快讯与重大利空/利好解读（V3.9：每 60 秒轮询，严格 ID 去重）
+        # 雷达 2：财联社盘中实时快讯与重大利空/利好解读（已停用金十数据推送，消除外汇噪音与误判）
         if now_ts - last_news_poll >= 60:
             last_news_poll = now_ts
             all_news_hits = []
@@ -1722,11 +1731,6 @@ def run_monitor_loop() -> None:
                 daily_state["cls_last_id"] = new_cls_id
                 save_daily_state(daily_state)
             all_news_hits.extend(cls_hits)
-            new_j10_id, j10_hits = fetch_jin10_keyword_news(str(daily_state.get("jin10_last_id", "")))
-            if new_j10_id != str(daily_state.get("jin10_last_id", "")):
-                daily_state["jin10_last_id"] = new_j10_id
-                save_daily_state(daily_state)
-            all_news_hits.extend(j10_hits)
             if all_news_hits:
                 if record_major_news(daily_state, all_news_hits):
                     save_daily_state(daily_state)
@@ -1734,7 +1738,7 @@ def run_monitor_loop() -> None:
                 has_bull = any((h.get("impact") or {}).get("level") == "BULLISH" for h in all_news_hits)
                 n_title = (
                     f"【重大利空快讯】命中 {len(all_news_hits)} 条"
-                    if has_bear else (f"【重大利好快讯】命中 {len(all_news_hits)} 条" if has_bull else f"【财联社/金十快报】命中 {len(all_news_hits)} 条")
+                    if has_bear else (f"【重大利好快讯】命中 {len(all_news_hits)} 条" if has_bull else f"【财联社快报】命中 {len(all_news_hits)} 条")
                 )
                 rows = []
                 for h in all_news_hits[:4]:
@@ -1771,6 +1775,42 @@ def run_monitor_loop() -> None:
                         log_signal('SECTOR_ANOMALY', b['code'], b['name'], b['pct'], 0.0, b['pct'], f"急拉{b['delta']:+.2f}%")
             except Exception as _sec_exc:
                 print(f"[{now.strftime('%H:%M:%S')}] 板块异动雷达异常（已忽略）: {_sec_exc}", flush=True)
+
+        # 雷达 5：全市场动态强势股雷达（弱市逆势核心 + 5m急拉点火 + 连板风向标，不写死固定票池）
+        if 935 <= hm <= 1455 and (now_ts - last_global_poll >= 180):
+            last_global_poll = now_ts
+            try:
+                _mkt_weak = (daily_state.get("market_regime") in ("DEFENSE", "CAUTIOUS")) or is_broad_market_broken(daily_state)[0]
+                _seen_g = set(daily_state.setdefault("global_radar_seen", []))
+                _hold_set = {h["tx_code"] for h in HOLDINGS}
+                rank_snap = fetch_market_rank_snapshot(pz_gain=80, pz_speed=50)
+                g_sigs = detect_global_strong_signals(
+                    rank_snap,
+                    market_weak=_mkt_weak,
+                    seen_codes=_seen_g,
+                    exclude_codes=_hold_set,
+                    max_counter=3,
+                    max_ignition=3,
+                )
+                g_alert = format_global_strong_alert(g_sigs, market_weak=_mkt_weak, sent_note=sent_note)
+                if g_alert and push_with_cooldown(daily_state, "global_strong_radar", g_alert[0], g_alert[1], cooldown=600):
+                    new_codes = [s["code"] for s in (g_sigs["counter_trend"] + g_sigs["ignition"])]
+                    daily_state["global_radar_seen"] = sorted(_seen_g | set(new_codes))
+                    save_daily_state(daily_state)
+                    for s in (g_sigs["counter_trend"] + g_sigs["ignition"]):
+                        log_signal("GLOBAL_STRONG", s["tx_code"], s["name"], s["price"], s["vwap"], s["pct"], f"额{s['amt_yi']:.1f}亿|5m{s['speed_5m']:+.2f}%")
+            except Exception as _g_exc:
+                print(f"[{now.strftime('%H:%M:%S')}] 全局强势股雷达异常（已忽略）: {_g_exc}", flush=True)
+
+        if 945 <= hm <= 1445 and (now_ts - last_lbc_poll >= 2700):
+            last_lbc_poll = now_ts
+            try:
+                lbc_leaders = fetch_lbc_benchmark_leaders(date_ymd=today_str.replace("-", ""), min_lbc=2, max_items=5)
+                lbc_alert = format_lbc_benchmark_alert(lbc_leaders, sent_note=sent_note)
+                if lbc_alert and push_with_cooldown(daily_state, "global_lbc_benchmark", lbc_alert[0], lbc_alert[1], cooldown=2700):
+                    log_signal("GLOBAL_LBC", lbc_leaders[0]["code"], lbc_leaders[0]["name"], 0.0, 0.0, 0.0, f"{lbc_leaders[0]['lbc']}板|共{len(lbc_leaders)}只")
+            except Exception as _lbc_exc:
+                print(f"[{now.strftime('%H:%M:%S')}] 连板风向标雷达异常（已忽略）: {_lbc_exc}", flush=True)
 
         # 盘中 60m / 15m MA55 节点推演与趋势切换预警
         is_60m_bar = (hm in BAR60_CLOSE_HM) and (hm not in daily_state["checked_60m"])
@@ -2077,6 +2117,30 @@ def run_monitor_loop() -> None:
                         save_daily_state(daily_state)
                         log_signal("POS_T_EXIT", code, name, q["price"], q["vwap"], q["pct"], f"入{entry_p:.3f}|高{peak_p:.3f}|盈{gain_t:+.2f}%")
 
+            # 反T高抛后的低吸接回提醒（不受大盘破位锁死，仅需回撤 >= 3.5% 且 13:30 后企稳或 11:00 后明确止跌拐头）
+            rev_rec = daily_state.setdefault("open_rev_t", {}).get(code)
+            if rev_rec and not rev_rec.get("sent_reentry") and float(rev_rec.get("sell_price", 0.0)) > 0:
+                sell_p = float(rev_rec["sell_price"])
+                cur_low = min(float(rev_rec.get("low", sell_p)), float(q["price"]))
+                if cur_low < float(rev_rec.get("low", sell_p)):
+                    rev_rec["low"] = cur_low
+                pullback_from_sell = (1.0 - float(q["price"]) / sell_p) * 100.0
+                rebound_from_low = (float(q["price"]) / cur_low - 1.0) * 100.0 if cur_low > 0 else 0.0
+                hit_pm_stable = (hm >= 1330) and (rebound_from_low >= 0.4 or d5_h >= 0.15)
+                hit_intraday_turn = (hm >= 1100) and (float(q["price"]) < float(q["vwap"])) and (rebound_from_low >= 0.8) and (d5_h >= 0.35)
+                if pullback_from_sell >= 3.5 and (hit_pm_stable or hit_intraday_turn):
+                    trigger_lbl = "13:30后回踩企稳" if hit_pm_stable else "盘中跌破均价后5m止跌拐头"
+                    re_lot = _format_live_lot_hint(code, q["price"], "buy", 1.0 / 3.0, max(3.0, round(pw / 3.0)))
+                    if push_wechat(
+                        f"【反T接回参考】{name} {q['pct']:+.2f}%",
+                        f"早盘反T高抛参考 **{sell_p:.3f}** -> 日内低点 **{cur_low:.3f}** -> 现价 **{q['price']:.3f}**（已回撤 **-{pullback_from_sell:.2f}%**，锁定差价空间 **+{pullback_from_sell:.2f}%**）。\n"
+                        f"**触发依据**：{trigger_lbl}（较日低反弹 +{rebound_from_low:.2f}%｜5m {d5_h:+.2f}%）。\n"
+                        f"**操作建议**：可按原高抛股数分批接回{re_lot}，以日内低点 {cur_low:.3f} 为防守线，跌破则不急着补满。{sent_note}",
+                    ):
+                        rev_rec["sent_reentry"] = True
+                        save_daily_state(daily_state)
+                        log_signal("REV_T_REENTRY", code, name, q["price"], q["vwap"], q["pct"], f"卖{sell_p:.3f}|低{cur_low:.3f}|差+{pullback_from_sell:.2f}%")
+
             eff_rev_vwap = min(h["rev_t_vwap"], 1.6) if (not allow_pos_t and not is_etf_h) else h["rev_t_vwap"]
             hit_vwap_rev = ((q["vwap_dev"] >= eff_rev_vwap) and (q["pct"] >= (1.2 if is_etf_h else 2.0))) or (
                 (not allow_pos_t) and (not is_etf_h) and (q["pct"] >= 3.0) and (d5_h <= -0.25)
@@ -2110,6 +2174,13 @@ def run_monitor_loop() -> None:
                     f"**V3.5红线**：允许原仓位内做T；单票浮亏超-8%禁加仓，-12%硬止血。{sent_note}",
                 ):
                     mark_alert_price(daily_state, rev_key, q["price"])
+                    daily_state.setdefault("open_rev_t", {})[code] = {
+                        "sell_price": float(q["price"]),
+                        "sell_hm": int(hm),
+                        "low": float(q["price"]),
+                        "sent_reentry": False,
+                    }
+                    save_daily_state(daily_state)
                     log_signal("REV_T_SELL", code, name, q["price"], q["vwap"], q["pct"], f"{reason_txt}|卖{sell_pct:.0f}%")
 
             elif allow_pos_t and (not is_broad_market_broken(daily_state)[0]) and q["vwap_dev"] <= h["pos_t_vwap"] and q["pct"] <= -1.5:
@@ -2180,7 +2251,8 @@ def run_monitor_loop() -> None:
                     )
                 pb_title_act = "观察/换仓" if quota_full else "低吸买入"
                 bk_title_act = "观察/换仓" if quota_full else "点火买入"
-                if (-1.5 <= q["pct"] <= 3.8) and (-0.5 <= q["vwap_dev"] <= 0.6) and (q["price"] > q["low"] * 1.005) and (hm >= 940):
+                _wl_defense_block = (daily_state.get("market_regime") == "DEFENSE") or is_broad_market_broken(daily_state)[0]
+                if (not _wl_defense_block) and (-1.5 <= q["pct"] <= 3.8) and (-0.5 <= q["vwap_dev"] <= 0.6) and (q["price"] > q["low"] * 1.005) and (hm >= 940):
                     if price_moved_enough(daily_state, pb_key, q["price"], 1.5) and push_with_cooldown(
                         daily_state, pb_key,
                         f"【{prefix}·{pb_title_act}】{name}{format_chi_badge(code, chi_map)} {q['pct']:+.2f}%",
@@ -2215,6 +2287,7 @@ def run_monitor_loop() -> None:
             hold_codes = {h["tx_code"] for h in HOLDINGS}
             swap_hint = _pick_swap_candidates(quotes, trend_baselines)
             rem_cash_chi = max(0.0, cash_pct - float(daily_state.get("allocated_cash_pct", 0.0)))
+            _chi_defense_block = (daily_state.get("market_regime") == "DEFENSE") or is_broad_market_broken(daily_state)[0]
             for cs in chi_stocks:
                 code, name = cs["tx_code"], cs["name"]
                 if code in wl_codes or code in hold_codes:
@@ -2233,7 +2306,8 @@ def run_monitor_loop() -> None:
                 )
                 prev_c = float(q.get("prev_close") or 0.0)
                 intraday_high_pct = ((q["high"] / prev_c - 1.0) * 100.0) if prev_c > 0 else 0.0
-                if (1.8 <= q["pct"] <= 5.8) and (0.4 <= q["vwap_dev"] <= 2.2) and (d5 >= 1.2) and (q["price"] >= q["high"] * 0.992):
+                _chi_counter_trend_ok = (hm >= 1330) and (q["pct"] >= 3.0) and (q["vwap_dev"] >= 0.4)
+                if (not _chi_defense_block or _chi_counter_trend_ok) and (1.8 <= q["pct"] <= 5.8) and (0.4 <= q["vwap_dev"] <= 2.2) and (d5 >= 1.2) and (q["price"] >= q["high"] * 0.992):
                     ck = f"chi_buy_bk_{code}"
                     if price_moved_enough(daily_state, ck, q["price"], 1.8) and push_with_cooldown(
                         daily_state, ck,
@@ -2244,7 +2318,7 @@ def run_monitor_loop() -> None:
                     ):
                         mark_alert_price(daily_state, ck, q["price"])
                         log_signal("CHI_CERTAIN_BUY", code, name, q["price"], q["vwap"], q["pct"], f"d5={d5:+.2f}%")
-                elif (hm >= 945) and (-2.0 <= q["pct"] <= 2.5) and (-0.4 <= q["vwap_dev"] <= 0.6) and (q["price"] > q["low"] * 1.008) and (cs.get("style") == "bottom_build" or intraday_high_pct >= 2.0):
+                elif (not _chi_defense_block) and (hm >= 945) and (-2.0 <= q["pct"] <= 2.5) and (-0.4 <= q["vwap_dev"] <= 0.6) and (q["price"] > q["low"] * 1.008) and (cs.get("style") == "bottom_build" or intraday_high_pct >= 2.0):
                     ck = f"chi_buy_dip_{code}"
                     _bm_broken, _bm_list = is_broad_market_broken(daily_state)
                     _bm_warn = f"\n**大盘警示**：【⚠️大盘破位·谨慎轻仓】宽基({'/'.join(_bm_list)})已破MA55，系统性弱势日切勿重仓接力。" if _bm_broken else ""
