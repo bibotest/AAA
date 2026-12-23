@@ -1,0 +1,11 @@
+﻿signal_date,branch,tag,symbol,name,pct_d0,score,relay_gate,d1_date,d1_open,one_word_blocked,ret_d1_t1,ret_d3_t1,ret_d5_t1
+2026-12-18,main,Opt严格错杀,603009.SH,北特科技,-10.01,3.286,NORMAL,,,,,,
+2026-12-18,main,Opt严格错杀,605488.SH,福莱新材,-9.69,2.623,NORMAL,,,,,,
+2026-12-18,main,Opt低位点火,000815.SZ,美利云,+4.86,5.262,NORMAL,,,,,,
+2026-12-18,main,Opt首板,000566.SZ,海南海药,+9.88,5.872,NORMAL,,,,,,
+2026-12-18,main,Opt首板,002258.SZ,利尔化学,+10.01,5.808,NORMAL,,,,,,
+2026-12-18,dev,Opt严格错杀,603009.SH,北特科技,-10.01,3.286,NORMAL,,,,,,
+2026-12-18,dev,Opt严格错杀,605488.SH,福莱新材,-9.69,2.623,NORMAL,,,,,,
+2026-12-18,dev,Opt低位点火,000815.SZ,美利云,+4.86,5.262,NORMAL,,,,,,
+2026-12-18,dev,Opt首板,002617.SZ,露笑科技,+10.04,7.758,NORMAL,,,,,,
+2026-12-18,dev,Opt首板,000566.SZ,海南海药,+9.88,7.472,NORMAL,,,,,,

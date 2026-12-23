@@ -1,5 +1,6 @@
 ﻿# 敏感密钥配置（绝对不要上传！）
 config.py
+config.py.bak
 .env
 .env.*
 .claude/settings.local.json
@@ -7,7 +8,7 @@ credentials.json
 *.pem
 *.key
 
-# 本地 20 年大数据库与运行产物
+# 本地大数据库与备份（体积过大，不入库；分钟行情缓存 minute_cache/ 入库）
 *.db
 *.db-wal
 *.db-shm
@@ -17,21 +18,14 @@ credentials.json
 /backups/
 /results/
 /backtest_results/
-*.log
-*.csv
 *.tmp
-watchlist.json
-last_pushed_date.txt
-intraday_state_*.json
+
+# 运行日志、实盘持仓、复盘报告与分钟缓存产物按约定入库
+# 仅保留进程锁和临时目录忽略
 intraday_monitor.pid
+tmp_minutes/
 
 # 虚拟环境与 IDE 配置
 .venv/
 __pycache__/
 .idea/
-wolf_monitor_state.json
-wolf_monitor.log
-daily_minute_review_*.md
-tmp_minutes/
-minute_cache/
-position_history.json

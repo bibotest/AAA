@@ -1,0 +1,27 @@
+{
+  "date": "2026-12-22",
+  "bull_env": false,
+  "relay_friendly": false,
+  "items": [
+    {
+      "tx_code": "sz001979",
+      "name": "招商蛇口",
+      "tag": "MA55+低位点火+UZI低位倍量",
+      "tier": "UZI_LOW_VOL",
+      "tier_label": "V3.5·UZI低位倍量",
+      "ma55_dist": 4.42,
+      "suggested_pos": "建议首仓 10%",
+      "relay_gate": "NORMAL"
+    },
+    {
+      "tx_code": "sz002881",
+      "name": "美格智能",
+      "tag": "Sequoia停机坪+龙回头缩量踩线",
+      "tier": "SEQUOIA_APRON",
+      "tier_label": "V3.5·Sequoia停机坪",
+      "ma55_dist": 2.05,
+      "suggested_pos": "严格轻仓 ≤5%",
+      "relay_gate": "NORMAL"
+    }
+  ]
+}

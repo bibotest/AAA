@@ -1,0 +1,131 @@
+[
+  {
+    "code": "BK1341",
+    "name": "房产租赁经纪",
+    "type": "行业",
+    "pct": 6.19,
+    "amt_yi": 15.87404228,
+    "leaders": [
+      {
+        "code": "000560",
+        "name": "我爱我家",
+        "pct": 9.4,
+        "amt_yi": 13.902290369200001,
+        "is_leader": true
+      }
+    ]
+  },
+  {
+    "code": "BK1583",
+    "name": "零食",
+    "type": "行业",
+    "pct": 4.19,
+    "amt_yi": 24.77433215,
+    "leaders": [
+      {
+        "code": "603777",
+        "name": "来伊份",
+        "pct": 10.01,
+        "amt_yi": 3.72243788,
+        "is_leader": true
+      },
+      {
+        "code": "002582",
+        "name": "好想你",
+        "pct": 6.15,
+        "amt_yi": 5.4455882451,
+        "is_leader": false
+      },
+      {
+        "code": "000716",
+        "name": "黑芝麻",
+        "pct": 0.67,
+        "amt_yi": 6.4460056289,
+        "is_leader": false
+      }
+    ]
+  },
+  {
+    "code": "BK1626",
+    "name": "稀土",
+    "type": "行业",
+    "pct": 2.77,
+    "amt_yi": 79.70977714,
+    "leaders": [
+      {
+        "code": "600111",
+        "name": "北方稀土",
+        "pct": 4.89,
+        "amt_yi": 34.06237408,
+        "is_leader": true
+      },
+      {
+        "code": "600259",
+        "name": "中稀有色",
+        "pct": 4.11,
+        "amt_yi": 12.6754605,
+        "is_leader": false
+      },
+      {
+        "code": "600392",
+        "name": "盛和资源",
+        "pct": 1.73,
+        "amt_yi": 10.23271789,
+        "is_leader": false
+      }
+    ]
+  },
+  {
+    "code": "BK1281",
+    "name": "休闲食品",
+    "type": "行业",
+    "pct": 2.55,
+    "amt_yi": 39.82726514,
+    "leaders": [
+      {
+        "code": "603777",
+        "name": "来伊份",
+        "pct": 10.01,
+        "amt_yi": 3.72243788,
+        "is_leader": true
+      },
+      {
+        "code": "002582",
+        "name": "好想你",
+        "pct": 6.15,
+        "amt_yi": 5.4455882451,
+        "is_leader": false
+      },
+      {
+        "code": "001219",
+        "name": "青岛食品",
+        "pct": 4.47,
+        "amt_yi": 5.2614052469,
+        "is_leader": false
+      }
+    ]
+  },
+  {
+    "code": "BK1623",
+    "name": "钼",
+    "type": "行业",
+    "pct": 2.22,
+    "amt_yi": 14.07817651,
+    "leaders": [
+      {
+        "code": "601958",
+        "name": "金钼股份",
+        "pct": 3.18,
+        "amt_yi": 7.21124222,
+        "is_leader": true
+      },
+      {
+        "code": "000688",
+        "name": "国城矿业",
+        "pct": 3.01,
+        "amt_yi": 5.8147767268,
+        "is_leader": false
+      }
+    ]
+  }
+]
