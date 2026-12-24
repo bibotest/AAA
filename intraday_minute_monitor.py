@@ -35,6 +35,7 @@ from datetime import datetime, timedelta, timezone
 
 import certifi
 import config as cfg
+from aaa_core import t_alerts
 from aaa_core.paths import runtime_path, state_path
 from aaa_core.market_close import cached_close
 from aaa_core.push_layout import mobile_markdown, dual_track_lines, market_lines, broad_lines
@@ -915,6 +916,109 @@ def push_with_cooldown(
     return False
 
 
+def notify_t_followup(state: dict, h: dict, q: dict, hm: int, d5: float, *,
+                      pw: float, sent_note: str, can_watch_buy: bool, dip: bool = False) -> bool:
+    """本轮回补/二次企稳优先。同一报价不再触发新的买卖提醒。"""
+    code, name, price = h["tx_code"], h["name"], float(q["price"])
+    etf = code.startswith(("sh5", "sz1"))
+    buy = t_alerts.active_buy(state, code)
+    sell = t_alerts.active_sell(state, code)
+    changed = False
+    for rec, key in ((buy, "price"), (sell, "sell_price")):
+        if rec and price < rec.get("low", rec[key]):
+            rec["low"] = price
+            changed = True
+    if changed:
+        save_daily_state(state)
+
+    kind = t_alerts.reentry(sell, price, q["vwap"], hm, d5, etf) if sell else ""
+    if (not kind and sell and dip and not sell.get("sent_dip") and not sell.get("sent_watch")
+            and not blocked(state, code) and not is_broad_market_broken(state)[0]
+            and price < sell["sell_price"]):
+        kind = "REV_T_DIP_WATCH"
+    if kind:
+        watch = kind == "REV_T_REENTRY_WATCH"
+        first, low = sell["sell_price"], sell.get("low", sell["sell_price"])
+        gap = (1 - price / first) * 100
+        title = "ETF反T接回观察·1%" if watch else "反T接回参考·3.5%"
+        if kind == "REV_T_DIP_WATCH":
+            title = "反T回落·低吸条件出现"
+            action = "低吸信号与本轮反T合并观察，尚未满足接回确认，不额外建议加仓。"
+        elif watch:
+            action = "仅观察企稳，未到 3.5% 接回线。本轮继续跟踪，不增加预算。"
+        else:
+            lot = _format_live_lot_hint(code, price, "buy", 1.0 / 3.0, max(3.0, round(pw / 3.0)))
+            action = f"如已高抛，请对照实际成交价和剩余未接回数量{lot}。跌破回落低点时暂停。"
+        flag = {"REV_T_DIP_WATCH": "sent_dip", "REV_T_REENTRY_WATCH": "sent_watch",
+                "REV_T_REENTRY": "sent_reentry"}[kind]
+    else:
+        if not buy or not can_watch_buy or is_broad_market_broken(state)[0] or blocked(state, code):
+            return False
+        if price >= q["vwap"] or q["low"] <= q["prev_close"] * (1 + h["stop_pct"] / 100):
+            return False
+        # 兼容旧版当日状态。旧 DIP 用结构提醒时间，普通正 T 用持仓提醒时间。
+        started = buy.get("entry_ts") or max(
+            state["last_alert"].get(f"hold_{code}_pos_t", 0),
+            state["last_alert"].get(f"structure_{code}_DIP", 0),
+        )
+        if not started or not t_alerts.second_buy(buy, price, d5, etf, time.time() - started):
+            return False
+        kind, flag, title = "POS_T_SECOND_WATCH", "sent_second", "正T二次企稳观察"
+        first, low = buy["price"], buy["low"]
+        gap = (1 - price / first) * 100
+        action = "仅观察二次企稳。已参与请核对仓位，不重复建议加仓，兑现仍按首次提醒价跟踪。"
+
+    bounce = (price / low - 1) * 100
+    label = "低吸" if kind == "POS_T_SECOND_WATCH" else "高抛"
+    note = f"首次{label}{first:.3f}|低{low:.3f}|价差{gap:.2f}%|反弹{bounce:.2f}%|5m{d5:+.2f}"
+    body = (
+        f"- 首次{label}参考 **{first:.3f}**，本轮低点 **{low:.3f}**\n"
+        f"- 现价 **{price:.3f}**，低于首次提醒 **{gap:.2f}%**（未扣费）\n"
+        f"- 自低点反弹 **{bounce:.2f}%**，5分钟涨幅变化 **{d5:+.2f}** 个百分点\n\n"
+        f"{action}{sent_note}"
+    )
+    if push_wechat(f"【{title}】{name} {q['pct']:+.2f}%", body,
+                   meta={"signal_type": kind, "code": code, "name": name, "price": price,
+                         "reference": first, "low": low, "gap_pct": gap, "d5": d5, "dip": dip}):
+        target = buy if kind == "POS_T_SECOND_WATCH" else sell
+        target[flag] = True
+        if kind == "REV_T_REENTRY":
+            # 已经报过接回，相同回落不应在下一轮询立刻报新的正 T。
+            state["last_alert"][f"hold_{code}_pos_t"] = time.time()
+        save_daily_state(state)
+        log_signal(kind, code, name, price, q["vwap"], q["pct"], note)
+    return True
+
+
+def notify_t_sell(state: dict, h: dict, q: dict, hm: int, d5: float, *,
+                  reason: str, advice: str, pct: float, sent_note: str) -> None:
+    code, name, price = h["tx_code"], h["name"], float(q["price"])
+    etf = code.startswith(("sh5", "sz1"))
+    key = f"hold_{code}_rev_t"
+    if not is_cooldown_ready(state, key, t_alerts.COOLDOWN) or not t_alerts.higher_sell(state, code, price, etf):
+        return
+    rec = t_alerts.active_sell(state, code)
+    if rec:
+        kind, title = "REV_T_HIGHER_WATCH", "反T高位再观察"
+        first = rec["sell_price"]
+        advice = (f"首卖参考仍为 **{first:.3f}**。如已高抛，不重复计算卖出数量，"
+                  "接回价差继续按首次提醒跟踪。")
+    else:
+        kind, title, first = "REV_T_SELL", f"持仓反抽·反T卖{pct:.0f}%", price
+        advice += "\n\n风控参考：单票浮亏 -8% 禁加仓，-12% 止损线请按实际成本核对。"
+    momentum = "近5分钟涨幅扩大，注意卖飞风险。" if d5 > 0 else "结合分时滞涨和承接判断。"
+    body = (f"- 现价 **{price:.3f}**，{reason}\n"
+            f"- 5分钟涨幅变化 **{d5:+.2f}** 个百分点。{momentum}\n\n"
+            f"{advice}\n\n仅限原有可卖底仓，提醒不代表成交。{sent_note}")
+    if push_wechat(f"【{title}】{name} {q['pct']:+.2f}%", body,
+                   meta={"signal_type": kind, "code": code, "name": name, "price": price,
+                         "reference": first, "d5": d5, "reason": reason}):
+        t_alerts.mark_sell(state, code, price, hm, time.time())
+        save_daily_state(state)
+        log_signal(kind, code, name, price, q["vwap"], q["pct"],
+                   f"{reason}|首卖{first:.3f}|5m{d5:+.2f}|" + ("观察" if rec else f"卖{pct:.0f}%"))
+
+
 def blocked(state: dict, code: str) -> bool:
     return state['holding_state'].get(code) == 'RISK_BLOCK' or code in state.get('structure_locks', {})
 
@@ -1001,8 +1105,8 @@ def is_holding_t1_locked(
 def check_structure(
     state: dict, h: dict, base: dict, q: dict, tick: datetime, can_observe: bool,
     *, prev_td: str | None = None, pos_pct: float | None = None, cash_pct: float | None = None,
-) -> None:
-    """先锁风险再尝试推送。结构锁与固定跌幅风控独立，当天重启不解除；全量附带仓位参考。"""
+) -> str | None:
+    """先锁风险。反 T 跟踪期间把 DIP 交给同轮接回逻辑，避免重复报买入。"""
     code = h['tx_code']
     if not current_baseline(base, state['date'], prev_td):
         return
@@ -1018,7 +1122,9 @@ def check_structure(
         event, note = 'BREAK', f'{locks[code]}，当前参考下沿 {lo:.3f}'
     if not event:
         return
-    if event == 'DIP' and (is_broad_market_broken(state)[0] or not can_observe or not q['vwap_valid'] or q['vol_hand'] <= 0
+    if event == 'DIP' and (t_alerts.active_buy(state, code) or
+                           not is_cooldown_ready(state, f"hold_{code}_pos_t", t_alerts.COOLDOWN) or
+                           is_broad_market_broken(state)[0] or not can_observe or not q['vwap_valid'] or q['vol_hand'] <= 0
                            or q['low'] <= q['prev_close'] * (1 + h['stop_pct'] / 100)):
         return
     pw = float(pos_pct) if pos_pct is not None else get_pos_weights().get(code, 0.0)
@@ -1027,6 +1133,11 @@ def check_structure(
     cut_half = max(5.0, round(pw / 2.0)) if pw > 0 else 0
     probe_cap = min(5.0, max(3.0, round(avail_cash / 4.0))) if avail_cash >= 3 else 0.0
     t1_locked, _sellable_sh = is_holding_t1_locked(code, state.get('date', ''), h)
+    if event == 'DIP':
+        if t1_locked:
+            return
+        if t_alerts.active_sell(state, code):
+            return "DIP"
     if event in ('BREAK', 'BREAK_VOLUME') and pw > 0:
         if t1_locked:
             pos_hint = f"｜【T+1锁定】今日新开可卖0股，不可卖出，严禁低吸补仓，等待次日开盘再按风控处理"
@@ -1067,14 +1178,9 @@ def check_structure(
             "reason": note,
         },
     ):
-        mark_alert_sent(state, key)
         if event == 'DIP':
-            state.setdefault('open_pos_t', {})[code] = {
-                'price': float(q['price']), 'peak': float(q['price']),
-                'seen_above_vwap': False, 'sent_exit': False,
-            }
-            state['allocated_cash_pct'] = float(state.get('allocated_cash_pct', 0.0)) + 5.0
-            save_daily_state(state)
+            t_alerts.start_buy(state, code, float(q['price']), time.time(), 5.0)
+        mark_alert_sent(state, key)
         log_signal('STRUCTURE_' + event, code, h['name'], q['price'], q['vwap'], q['pct'], full_note)
 
 
@@ -1697,6 +1803,7 @@ def run_monitor_loop() -> None:
 
         # 风控先于开盘报告、趋势共振及候选买点；不使用隔夜旧行情触发当日信号。
         quotes = {code: q for code, q in quotes.items() if q['quote_date'] == today_ymd}
+        deferred_dips = set()
         if hm >= 930:
             sampled_at = datetime.now(BJ_TZ)
             for h in HOLDINGS:
@@ -1712,11 +1819,13 @@ def run_monitor_loop() -> None:
                 tick = quote_tick(q, sampled_at)
                 if tick is None:
                     continue
-                check_structure(
+                deferred = check_structure(
                     daily_state, h, trend_baselines.get(code, {}), q, tick,
                     pos_weights.get(code, 0) > 0 and cash_pct > 0 and 930 <= hm <= 1400,
                     prev_td=prev_td, pos_pct=pos_weights.get(code, 0.0), cash_pct=cash_pct,
                 )
+                if deferred == "DIP":
+                    deferred_dips.add(code)
 
         # 固定节点 1：09:25 ~ 09:35 竞价作战表（V3.9：新开仓上限 + 竞价占昨比 + 可做/只盯/放弃分层）
         ready_holds = sum(1 for h in HOLDINGS if quotes.get(h["tx_code"], {}).get("open", 0) > 0)
@@ -2327,7 +2436,8 @@ def run_monitor_loop() -> None:
                     log_signal("RISK_STOP", code, name, q["price"], q["vwap"], q["pct"], f"跌破{h['stop_pct']}%|{t_state}")
                 continue
 
-            if t1_locked or daily_state["holding_state"].get(code) == "RISK_BLOCK" or not q["vwap_valid"]:
+            if (t1_locked or daily_state["holding_state"].get(code) == "RISK_BLOCK" or not q["vwap_valid"]
+                    or q["price"] <= 0 or q["vwap"] <= 0 or quote_tick(q, sampled_at) is None):
                 continue
 
             is_etf_h = code.startswith(("sh5", "sz1"))
@@ -2338,14 +2448,18 @@ def run_monitor_loop() -> None:
             raw_hi10 = float((h_base.get("structure") or {}).get("upper") or h_base.get("hi10") or 0.0)
             hi10 = raw_hi10 * h_scale if raw_hi10 > 0 else 0.0
             d5_h = float(delta5_map.get(code, 0.0))
-            t_rec = daily_state.setdefault("open_pos_t", {}).get(code)
-            if t_rec and not t_rec.get("sent_exit") and float(t_rec.get("price", 0.0)) > 0:
+            t_rec = t_alerts.active_buy(daily_state, code)
+            if t_rec:
                 entry_p = float(t_rec["price"])
                 peak_p = max(float(t_rec.get("peak", entry_p)), float(q["price"]))
+                previous_peak = t_rec.get("peak")
+                above_before = t_rec.get("seen_above_vwap", False)
                 if peak_p > float(t_rec.get("peak", 0.0)):
                     t_rec["peak"] = peak_p
                 if q["price"] >= q["vwap"]:
                     t_rec["seen_above_vwap"] = True
+                if peak_p != previous_peak or above_before != t_rec.get("seen_above_vwap", False):
+                    save_daily_state(daily_state)
                 gain_t = (q["price"] / entry_p - 1.0) * 100.0
                 pullback_from_peak = (1.0 - q["price"] / peak_p) * 100.0 if peak_p > 0 else 0.0
                 mkt_strong = (int(sentiment.get("zt_count", 0)) >= 60 and int(sentiment.get("dt_count", 0)) <= 5) or (float(nt_radar.get("pool_mult", 0.0)) >= 1.3)
@@ -2373,30 +2487,17 @@ def run_monitor_loop() -> None:
                         t_rec["sent_exit"] = True
                         save_daily_state(daily_state)
                         log_signal("POS_T_EXIT", code, name, q["price"], q["vwap"], q["pct"], f"入{entry_p:.3f}|高{peak_p:.3f}|盈{gain_t:+.2f}%")
+                    continue
 
-            # 反T高抛后的低吸接回提醒（不受大盘破位锁死，仅需回撤 >= 3.5% 且 13:30 后企稳或 11:00 后明确止跌拐头）
-            rev_rec = daily_state.setdefault("open_rev_t", {}).get(code)
-            if rev_rec and not rev_rec.get("sent_reentry") and float(rev_rec.get("sell_price", 0.0)) > 0:
-                sell_p = float(rev_rec["sell_price"])
-                cur_low = min(float(rev_rec.get("low", sell_p)), float(q["price"]))
-                if cur_low < float(rev_rec.get("low", sell_p)):
-                    rev_rec["low"] = cur_low
-                pullback_from_sell = (1.0 - float(q["price"]) / sell_p) * 100.0
-                rebound_from_low = (float(q["price"]) / cur_low - 1.0) * 100.0 if cur_low > 0 else 0.0
-                hit_pm_stable = (hm >= 1330) and (rebound_from_low >= 0.4 or d5_h >= 0.15)
-                hit_intraday_turn = (hm >= 1100) and (float(q["price"]) < float(q["vwap"])) and (rebound_from_low >= 0.8) and (d5_h >= 0.35)
-                if pullback_from_sell >= 3.5 and (hit_pm_stable or hit_intraday_turn):
-                    trigger_lbl = "13:30后回踩企稳" if hit_pm_stable else "盘中跌破均价后5m止跌拐头"
-                    re_lot = _format_live_lot_hint(code, q["price"], "buy", 1.0 / 3.0, max(3.0, round(pw / 3.0)))
-                    if push_wechat(
-                        f"【反T接回参考】{name} {q['pct']:+.2f}%",
-                        f"早盘反T高抛参考 **{sell_p:.3f}** -> 日内低点 **{cur_low:.3f}** -> 现价 **{q['price']:.3f}**（已回撤 **-{pullback_from_sell:.2f}%**，锁定差价空间 **+{pullback_from_sell:.2f}%**）。\n"
-                        f"**触发依据**：{trigger_lbl}（较日低反弹 +{rebound_from_low:.2f}%｜5m {d5_h:+.2f}%）。\n"
-                        f"**操作建议**：可按原高抛股数分批接回{re_lot}，以日内低点 {cur_low:.3f} 为防守线，跌破则不急着补满。{sent_note}",
-                    ):
-                        rev_rec["sent_reentry"] = True
-                        save_daily_state(daily_state)
-                        log_signal("REV_T_REENTRY", code, name, q["price"], q["vwap"], q["pct"], f"卖{sell_p:.3f}|低{cur_low:.3f}|差+{pullback_from_sell:.2f}%")
+            normal_dip = (allow_pos_t and not is_broad_market_broken(daily_state)[0]
+                          and q["vwap_dev"] <= h["pos_t_vwap"] and q["pct"] <= -1.5)
+            if notify_t_followup(
+                daily_state, h, q, hm, d5_h, pw=pw, sent_note=sent_note,
+                dip=normal_dip or code in deferred_dips,
+                can_watch_buy=(pw > 0 and cash_pct > 0 and hm <= 1445
+                               and current_baseline(h_base, today_str, prev_td)),
+            ):
+                continue
 
             eff_rev_vwap = min(h["rev_t_vwap"], 1.6) if (not allow_pos_t and not is_etf_h) else h["rev_t_vwap"]
             suppress_rev_t_breakout = should_suppress_rev_t_for_breakout(daily_state, code, allow_pos_t)
@@ -2415,7 +2516,7 @@ def run_monitor_loop() -> None:
                 sell_pct = max(3.0, round(pw / (2.0 if not allow_pos_t else 3.0)))
                 reason_txt = (
                     f"反抽触及60m MA55强压力({m60_ma55:.3f})"
-                    if hit_m60_resist and not hit_vwap_rev
+                    if hit_m60_resist
                     else f"高于分时均价 {q['vwap']:.3f} 达 {q['vwap_dev']:+.2f}%"
                 )
                 rev_ratio = 0.5 if not allow_pos_t else (1.0 / 3.0)
@@ -2423,37 +2524,21 @@ def run_monitor_loop() -> None:
                 def_hint = (
                     f"当前处于 `{t_state}`，借反抽果断反T/减仓 **{sell_pct:.0f}%**（约现有 {pw:.0f}% 仓的一半）{lot_txt}，不急着接回。"
                     if not allow_pos_t
-                    else f"建议先高抛 **{sell_pct:.0f}%**（约现有 {pw:.0f}% 仓的 1/3）{lot_txt}，回踩均价 {q['vwap']:.3f} 再考虑接回。"
+                    else f"建议先高抛 **{sell_pct:.0f}%**（约现有 {pw:.0f}% 仓的 1/3）{lot_txt}，接回另看价差和企稳。"
                 )
-                rev_key = f"hold_{code}_rev_t"
-                if price_moved_enough(daily_state, rev_key, q["price"], 1.2) and push_with_cooldown(
-                    daily_state, rev_key,
-                    f"【持仓反抽·反T卖{sell_pct:.0f}%】{name} {q['pct']:+.2f}%",
-                    f"现价 **{q['price']:.3f}**（{reason_txt}）。\n"
-                    f"**仓位建议**：{def_hint}\n"
-                    f"**V3.5红线**：允许原仓位内做T；单票浮亏超-8%禁加仓，-12%硬止血。{sent_note}",
-                ):
-                    mark_alert_price(daily_state, rev_key, q["price"])
-                    daily_state.setdefault("open_rev_t", {})[code] = {
-                        "sell_price": float(q["price"]),
-                        "sell_hm": int(hm),
-                        "low": float(q["price"]),
-                        "sent_reentry": False,
-                    }
-                    save_daily_state(daily_state)
-                    log_signal("REV_T_SELL", code, name, q["price"], q["vwap"], q["pct"], f"{reason_txt}|卖{sell_pct:.0f}%")
+                notify_t_sell(daily_state, h, q, hm, d5_h, reason=reason_txt, advice=def_hint,
+                              pct=sell_pct, sent_note=sent_note)
 
-            elif allow_pos_t and (not is_broad_market_broken(daily_state)[0]) and q["vwap_dev"] <= h["pos_t_vwap"] and q["pct"] <= -1.5:
+            elif (normal_dip and not t_rec and not t_alerts.active_sell(daily_state, code)
+                  and is_cooldown_ready(daily_state, f"hold_{code}_pos_t", t_alerts.COOLDOWN)):
                 buy_pct = min(8.0, max(5.0, round(pw / 4.0)))
                 lot_txt = _format_live_lot_hint(code, q["price"], "buy", 1.0 / 3.0, buy_pct)
-                if push_with_cooldown(
-                    daily_state, f"hold_{code}_pos_t",
+                if push_wechat(
                     f"【正T低吸·买{buy_pct:.0f}%】{name} {q['pct']:+.2f}%",
                     f"现价 **{q['price']:.3f}**（当前 {pw:.0f}% 仓｜MA55：`{t_state}`），低于均价 {q['vwap']:.3f} 达 **{q['vwap_dev']:+.2f}%**。\n"
                     f"**仓位建议**：趋势多头支持正T，建议低吸 **{buy_pct:.0f}%** 总资金{lot_txt}，后续按压力位+分时量价滞涨动态提示兑现。{sent_note}",
                 ):
-                    daily_state.setdefault("open_pos_t", {})[code] = {"price": float(q["price"]), "peak": float(q["price"]), "seen_above_vwap": False, "sent_exit": False}
-                    daily_state["allocated_cash_pct"] = float(daily_state.get("allocated_cash_pct", 0.0)) + float(buy_pct)
+                    t_alerts.start_buy(daily_state, code, float(q["price"]), time.time(), buy_pct)
                     save_daily_state(daily_state)
                     log_signal("POS_T_BUY", code, name, q["price"], q["vwap"], q["pct"], f"VWAP{q['vwap_dev']:+.2f}%|买{buy_pct:.0f}%")
 
