@@ -38,6 +38,15 @@ import config as cfg
 from aaa_core.paths import runtime_path, state_path
 from aaa_core.market_close import cached_close
 from aaa_core.push_layout import mobile_markdown, dual_track_lines, market_lines, broad_lines
+from aaa_core.vol_pulse import (
+    AlertRuleConfig,
+    CORE_INDICES,
+    MARKET_TOTAL_SYMBOL,
+    MONITORED_INDEX_CODES,
+    VolPulseTracker,
+    format_vol_pulse_alert,
+    format_vol_pulse_summary_block,
+)
 from config import DB_PATH, HOLDINGS, JOURNAL_PATH, SECTORS, SERVERCHAN_KEY, WATCHLIST_PATH
 
 
@@ -479,6 +488,7 @@ def load_daily_state(date_str: str) -> dict:
         "nga_last_pid": 0,
         "checked_60m": [],
         "checked_15m": [],
+        "vol_pulse_cooldowns": {},
     }
     if os.path.exists(path):
         try:
@@ -880,6 +890,14 @@ def mark_alert_price(daily_state: dict, key: str, price: float) -> None:
     save_daily_state(daily_state)
 
 
+def should_suppress_rev_t_for_breakout(daily_state: dict, code: str, allow_pos_t: bool) -> bool:
+    """多头共振且当日已放量突破前10日高点时，抑制连续反T卖出提醒（不影响防守/风控/破位预警）。"""
+    if not allow_pos_t:
+        return False
+    last_alert = daily_state.get("last_alert", {}) if isinstance(daily_state, dict) else {}
+    return f"structure_{code}_UP_VOLUME" in last_alert
+
+
 def push_with_cooldown(
     daily_state: dict,
     key: str,
@@ -1130,6 +1148,7 @@ def _fetch_a_quotes_sina(codes: list[str]) -> dict[str, dict]:
             "vol_hand": vol_hand,
             "vwap": vwap if vwap_valid else price,
             "vwap_valid": vwap_valid,
+            "amt_yuan": amt_yuan,
             "amt_yi": amt_wan / 10000.0,
             "pct": (price / prev_close - 1.0) * 100.0,
             "gap_pct": (open_p / prev_close - 1.0) * 100.0 if open_p > 0 else (price / prev_close - 1.0) * 100.0,
@@ -1162,6 +1181,16 @@ def fetch_a_quotes(tx_codes: list[str]) -> dict[str, dict]:
             if price <= 0:
                 continue
             open_p, raw_vol, amt_wan = float(parts[5] or 0), float(parts[6] or 0), float(parts[37] or 0)
+            amt_yuan = amt_wan * 10000.0
+            if len(parts) > 35 and "/" in parts[35]:
+                p35_segs = parts[35].split("/")
+                if len(p35_segs) >= 3 and p35_segs[2]:
+                    try:
+                        _exact_yuan = float(p35_segs[2])
+                        if _exact_yuan >= 0:
+                            amt_yuan = _exact_yuan
+                    except ValueError:
+                        pass
             high_p, low_p = float(parts[33] or price), float(parts[34] or price)
             quote_dt = str(parts[30] or "")[:8]  # YYYYMMDD
             vol_hand, vwap, vwap_valid = normalize_quote_vol_vwap(code, raw_vol, amt_wan, low_p, high_p)
@@ -1176,7 +1205,8 @@ def fetch_a_quotes(tx_codes: list[str]) -> dict[str, dict]:
                 "vol_hand": vol_hand,
                 "vwap": vwap if vwap_valid else price,
                 "vwap_valid": vwap_valid,
-                "amt_yi": amt_wan / 10000.0,
+                "amt_yuan": amt_yuan,
+                "amt_yi": amt_yuan / 1e8,
                 "pct": (price / prev_close - 1.0) * 100.0,
                 "gap_pct": (open_p / prev_close - 1.0) * 100.0 if open_p > 0 else (price / prev_close - 1.0) * 100.0,
                 "vwap_dev": (price / vwap - 1.0) * 100.0 if vwap_valid else 0.0,
@@ -1471,12 +1501,30 @@ def send_premarket(today: str, baselines: dict, *, preview: bool = False, daily_
     return push_wechat(title, body, retries=0 if preview else 2)
 
 
+def _build_vol_pulse_config() -> AlertRuleConfig:
+    raw = getattr(cfg, "VOL_PULSE_CONFIG", None) or {}
+    if not isinstance(raw, dict):
+        return AlertRuleConfig()
+    return AlertRuleConfig(
+        enabled=bool(raw.get("enabled", True)),
+        surge_slope_threshold=float(raw.get("surge_slope_threshold", 3.0)),
+        surge_multiple_threshold=float(raw.get("surge_multiple_threshold", 1.5)),
+        shrink_slope_threshold=float(raw.get("shrink_slope_threshold", -3.0)),
+        shrink_multiple_threshold=float(raw.get("shrink_multiple_threshold", 0.65)),
+        match_mode=str(raw.get("match_mode", "AND")).upper(),
+        cooldown_minutes=int(raw.get("cooldown_minutes", 5)),
+        cold_start_minutes=int(raw.get("cold_start_minutes", 5)),
+        slope_window=int(raw.get("slope_window", 5)),
+    )
+
+
 def run_monitor_loop() -> None:
     cur_date, lunch_cleared_date = "", ""
     prev_td: str | None = None
     daily_state: dict = {}
     auction_snap: dict = {}
     live_trend_state: dict[str, dict] = {}
+    vol_pulse_tracker: VolPulseTracker | None = None
     last_news_poll, last_nga_poll, last_sec_poll, last_global_poll, last_lbc_poll = 0.0, 0.0, 0.0, 0.0, 0.0
     sec_prev_pct: dict[str, float] = {}
     low_pos_ma55_map: dict[str, float] = {}
@@ -1495,6 +1543,11 @@ def run_monitor_loop() -> None:
         if cur_date != today_str:
             cur_date, auction_snap = today_str, {}
             daily_state = load_daily_state(today_str)
+            vol_pulse_tracker = VolPulseTracker(
+                os.path.join(BASE_DIR, "minute_cache", "vol_pulse_history.json"),
+                alert_config=_build_vol_pulse_config(),
+                cooldowns=daily_state.setdefault("vol_pulse_cooldowns", {}),
+            )
             _ts_history.clear()
             pos_weights = get_pos_weights()
             total_pos = sum(pos_weights.values())
@@ -1593,7 +1646,7 @@ def run_monitor_loop() -> None:
         for cs in chi_stocks:
             name_map.setdefault(cs["tx_code"], cs["name"])
         all_codes = (
-            ["sh000001"]
+            list(MONITORED_INDEX_CODES)
             + [h["tx_code"] for h in HOLDINGS]
             + [w["tx_code"] for w in watchlist]
             + [cs["tx_code"] for cs in chi_stocks]
@@ -1845,6 +1898,60 @@ def run_monitor_loop() -> None:
             )
         delta5_map = {code: update_5m_momentum(code, q["pct"], now_ts) for code, q in quotes.items()}
 
+        # 雷达 0：实时能量看板与缩转放脉冲监测（全量移植 ashare-volpulse：两市总成交 + 四大指数 + 持仓 + 观察池）
+        if vol_pulse_tracker is not None and vol_pulse_tracker.alert_engine.config.enabled:
+            try:
+                vp_targets = (
+                    [(c, n) for c, n, _ in CORE_INDICES]
+                    + [(h["tx_code"], h["name"]) for h in HOLDINGS]
+                    + [(w["tx_code"], w["name"]) for w in (watchlist or [])]
+                )
+                vol_pulse_tracker.ensure_baselines([s for s, _ in vp_targets], today_str)
+                vp_events = vol_pulse_tracker.update_and_evaluate(
+                    quotes=quotes,
+                    now_dt=now,
+                    today_str=today_str,
+                    monitored_symbols=vp_targets,
+                    now_ts=now_ts,
+                )
+                mkt_vp = vol_pulse_tracker.latest_metrics.get(MARKET_TOTAL_SYMBOL)
+                if vp_events:
+                    save_daily_state(daily_state)
+                for ev in vp_events:
+                    ev_sym = ev["symbol"]
+                    ev_q = quotes.get(ev_sym)
+                    ev_st = live_trend_state.get(ev_sym) or wl_trend_map.get(ev_sym) or {}
+                    ev_allow_pos = bool(ev_st.get("allow_pos_t")) if ev_st else None
+                    vp_title, vp_body = format_vol_pulse_alert(
+                        ev,
+                        market_metrics=mkt_vp,
+                        quote=ev_q,
+                        allow_pos_t=ev_allow_pos,
+                        is_blocked=blocked(daily_state, ev_sym),
+                    )
+                    push_wechat(
+                        vp_title,
+                        vp_body,
+                        meta={
+                            "signal_type": f"VOL_PULSE_{ev['direction']}",
+                            "symbol": ev["symbol"],
+                            "slope": ev["slope"],
+                            "window_multiple": ev["window_multiple"],
+                            "is_shrink_to_expand": ev["is_shrink_to_expand"],
+                        },
+                    )
+                    log_signal(
+                        f"VOL_PULSE_{ev['direction']}",
+                        ev["symbol"],
+                        ev["name"],
+                        float(ev_q["price"]) if ev_q else 0.0,
+                        float(ev_q["vwap"]) if ev_q else 0.0,
+                        float(ev_q["pct"]) if ev_q else 0.0,
+                        ev["message"],
+                    )
+            except Exception as _vp_exc:
+                print(f"[{now.strftime('%H:%M:%S')}] 量能脉冲雷达异常（已忽略）: {_vp_exc}", flush=True)
+
         # 雷达 1：国家队宽基 ETF 盘中放量监测
         nt_radar = evaluate_national_team_radar(quotes, etf_avg20, now)
         if nt_radar.get("triggered"):
@@ -2089,7 +2196,11 @@ def run_monitor_loop() -> None:
                 ])
                 if risk_tag:
                     h_lines.append("- **当日风控锁定**")
+            vp_mid_block = format_vol_pulse_summary_block(
+                vol_pulse_tracker.latest_metrics.get(MARKET_TOTAL_SYMBOL) if vol_pulse_tracker else None
+            )
             body = "\n".join([
+                *([vp_mid_block, ""] if vp_mid_block else []),
                 f"**宽基 ETF 量能**　{nt_radar['summary']}",
                 f"**短线情绪**：{sentiment['summary_line']}",
                 "\n### 固定持仓午盘体检",
@@ -2122,7 +2233,11 @@ def run_monitor_loop() -> None:
                     f"- MA55　{t_state}",
                     f"- 尾盘　**{adv}**",
                 ])
+            vp_close_block = format_vol_pulse_summary_block(
+                vol_pulse_tracker.latest_metrics.get(MARKET_TOTAL_SYMBOL) if vol_pulse_tracker else None
+            )
             body = "\n".join([
+                *([vp_close_block, ""] if vp_close_block else []),
                 f"**账户总仓位**：约 **{total_pos:.0f}%** / 现金约 **{cash_pct:.0f}%**",
                 f"**宽基 ETF 量能**　{nt_radar['summary']}",
                 f"**短线情绪**：{sentiment['summary_line']}",
@@ -2284,8 +2399,11 @@ def run_monitor_loop() -> None:
                         log_signal("REV_T_REENTRY", code, name, q["price"], q["vwap"], q["pct"], f"卖{sell_p:.3f}|低{cur_low:.3f}|差+{pullback_from_sell:.2f}%")
 
             eff_rev_vwap = min(h["rev_t_vwap"], 1.6) if (not allow_pos_t and not is_etf_h) else h["rev_t_vwap"]
-            hit_vwap_rev = ((q["vwap_dev"] >= eff_rev_vwap) and (q["pct"] >= (1.2 if is_etf_h else 2.0))) or (
-                (not allow_pos_t) and (not is_etf_h) and (q["pct"] >= 3.0) and (d5_h <= -0.25)
+            suppress_rev_t_breakout = should_suppress_rev_t_for_breakout(daily_state, code, allow_pos_t)
+            hit_vwap_rev = (not suppress_rev_t_breakout) and (
+                ((q["vwap_dev"] >= eff_rev_vwap) and (q["pct"] >= (1.2 if is_etf_h else 2.0))) or (
+                    (not allow_pos_t) and (not is_etf_h) and (q["pct"] >= 3.0) and (d5_h <= -0.25)
+                )
             )
             hit_m60_resist = (
                 (not allow_pos_t) and (hm >= 940) and (m60_ma55 > 0)

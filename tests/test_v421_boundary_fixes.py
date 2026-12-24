@@ -132,6 +132,17 @@ class V421BoundaryFixesTest(unittest.TestCase):
                 self.assertEqual(bool(ind["f8a_sig"][-1]), eligible)
                 self.assertEqual(bool(ind["d_sig"][-1]), eligible)
 
+    def test_suppress_rev_t_for_bullish_volume_breakout(self) -> None:
+        state_up_vol = {"last_alert": {"structure_sz300508_UP_VOLUME": 1700000000.0}}
+        state_up_only = {"last_alert": {"structure_sz300508_UP": 1700000000.0}}
+        state_empty = {"last_alert": {}}
+
+        self.assertTrue(imm.should_suppress_rev_t_for_breakout(state_up_vol, "sz300508", allow_pos_t=True))
+        self.assertFalse(imm.should_suppress_rev_t_for_breakout(state_up_vol, "sz300508", allow_pos_t=False))
+        self.assertFalse(imm.should_suppress_rev_t_for_breakout(state_up_only, "sz300508", allow_pos_t=True))
+        self.assertFalse(imm.should_suppress_rev_t_for_breakout(state_empty, "sz300508", allow_pos_t=True))
+        self.assertFalse(imm.should_suppress_rev_t_for_breakout(state_up_vol, "sz300461", allow_pos_t=True))
+
 
 if __name__ == "__main__":
     unittest.main()

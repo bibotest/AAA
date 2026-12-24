@@ -22,3 +22,16 @@ POSITION_SHARES = {
     # "sz300502": 600,
     # "sh688521": 233,
 }
+
+# 可选：大盘与自选股盘中实时量能/缩转放脉冲参数（默认与 ashare-volpulse 完全一致）
+VOL_PULSE_CONFIG = {
+    # "enabled": True,
+    # "slope_window": 5,               # 滚动斜率窗口（分钟，可选 3/5/10）
+    # "surge_slope_threshold": 3.0,    # 急放量斜率阈值（%/分）
+    # "surge_multiple_threshold": 1.5, # 急放量区间量比阈值（倍）
+    # "shrink_slope_threshold": -3.0,  # 急缩量斜率阈值（%/分）
+    # "shrink_multiple_threshold": 0.65, # 急缩量区间量比阈值（倍）
+    # "match_mode": "AND",             # AND / OR
+    # "cooldown_minutes": 5,           # 同标的同方向冷却分钟数
+    # "cold_start_minutes": 5,         # 开盘冷启动保护分钟数（09:30-09:34不触发）
+}

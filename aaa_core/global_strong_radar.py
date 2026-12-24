@@ -263,5 +263,5 @@ def format_lbc_benchmark_alert(leaders: list[dict[str, Any]], sent_note: str = "
             f"- **{it['lbc']}板 · {it['name']}**（{it['code']}｜{it['industry']}）：首封 {it['first_zt']}｜封单 {it['fund_yi']:.2f}亿｜额 {it['amt_yi']:.1f}亿（{zb_txt}）"
         )
     if sent_note:
-        lines.append(f"\n> {sent_note.strip()}")
+        lines.append(f"\n{sent_note.strip()}")
     return title, "\n".join(lines)
