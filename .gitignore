@@ -35,6 +35,4 @@ __pycache__/
 
 _ext_repos/
 
-runtime/
-reports/
 *.bak

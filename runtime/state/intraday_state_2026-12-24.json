@@ -1,0 +1,111 @@
+{
+  "date": "2026-12-24",
+  "opening_sent": true,
+  "midday_sent": true,
+  "preclose_sent": true,
+  "postclose_min_done": false,
+  "stale_wl_warned": false,
+  "nga_auth_warned": false,
+  "broad_ma55_broken": true,
+  "overnight_major_bear": false,
+  "daily_new_cap_pct": 5.0,
+  "guard_hands": true,
+  "market_regime": "DEFENSE",
+  "major_news_log": [],
+  "holding_state": {
+    "sz300508": "NORMAL",
+    "sz300461": "NORMAL",
+    "sh588170": "NORMAL",
+    "sz159952": "NORMAL"
+  },
+  "watch_state": {
+    "sz002685": "WATCH_ONLY",
+    "sz002212": "WATCH_ONLY"
+  },
+  "last_alert": {
+    "auc_rush_sz300946": 1798075377.2210898,
+    "auc_rush_sh688577": 1798075393.207752,
+    "auc_rush_sh603135": 1798075409.2625003,
+    "auc_rush_sz002212": 1798075486.1150258,
+    "structure_sh588170_BREAK": 1798075811.4021187,
+    "structure_sz159952_BREAK": 1798075812.1478336,
+    "sector_pulse": 1798080436.413821,
+    "hold_sz300508_rev_t": 1798094411.831297,
+    "hold_sz300461_rev_t": 1798079204.9822822,
+    "global_lbc_benchmark": 1798093853.7685509,
+    "ma55_res_sz300461": 1798076745.0177147,
+    "chi_pulse_sh688577": 1798081178.0535836,
+    "chi_pulse_sh603608": 1798079142.9626663,
+    "chi_pulse_sh603135": 1798079328.1137543,
+    "structure_sz300508_UP_VOLUME": 1798079450.412233,
+    "chi_pulse_sz300946": 1798080437.2021773,
+    "hold_sh588170_rev_t": 1798080500.0567472,
+    "chi_pulse_sh688210": 1798080562.351601,
+    "structure_sz300461_UP": 1798081239.0404115
+  },
+  "last_alert_price": {
+    "hold_sz300508_rev_t": 63.51,
+    "hold_sz300461_rev_t": 58.92,
+    "chi_pulse_sh688577": 57.97,
+    "chi_pulse_sh603608": 24.77,
+    "chi_pulse_sh603135": 10.14,
+    "chi_pulse_sz300946": 47.87,
+    "hold_sh588170_rev_t": 0.741,
+    "chi_pulse_sh688210": 29.07
+  },
+  "last_risk_stop_pct": {},
+  "open_pos_t": {},
+  "open_rev_t": {
+    "sz300508": {
+      "sell_price": 63.51,
+      "sell_hm": 1440,
+      "low": 63.24,
+      "sent_reentry": false
+    },
+    "sz300461": {
+      "sell_price": 58.92,
+      "sell_hm": 1026,
+      "low": 56.04,
+      "sent_reentry": true
+    },
+    "sh588170": {
+      "sell_price": 0.741,
+      "sell_hm": 1048,
+      "low": 0.725,
+      "sent_reentry": false
+    }
+  },
+  "global_radar_seen": [],
+  "allocated_cash_pct": 0.0,
+  "cls_last_id": 0,
+  "jin10_last_id": "",
+  "nga_last_pid": 0,
+  "checked_60m": [
+    1030,
+    1130,
+    1400,
+    1500
+  ],
+  "checked_15m": [
+    945,
+    1000,
+    1015,
+    1030,
+    1045,
+    1100,
+    1130,
+    1315,
+    1330,
+    1345,
+    1400,
+    1415,
+    1430,
+    1445,
+    1500
+  ],
+  "premarket_sent": true,
+  "structure_locks": {
+    "sh588170": "昨日收盘破位",
+    "sz159952": "昨日收盘破位"
+  }
+}
