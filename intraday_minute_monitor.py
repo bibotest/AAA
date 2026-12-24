@@ -91,14 +91,10 @@ def sync_holdings_from_history(warn: bool = True, history_path: str | None = Non
 
 
 from aaa_core.lot_sizing import calc_buy_plan, calc_sell_plan, estimate_account_yuan
-try:
-    from aaa_core.chi_pool import format_chi_auction_block, format_chi_badge, format_chi_detail, get_chi_map, get_chi_stocks
-except Exception:
-    get_chi_stocks = lambda: []
-    get_chi_map = lambda: {}
-    format_chi_badge = lambda code, chi_map=None: ''
-    format_chi_detail = lambda code, chi_map=None: ''
-    format_chi_auction_block = lambda quotes, snap=None, fn=None: ''
+from aaa_core.chi_pool import (
+    format_chi_auction_block, format_chi_badge, format_chi_detail,
+    get_chi_stocks, load_chi_pool, rotation_plan, rotation_alerts, RotationPlan,
+)
 from nga_wolf_monitor import poll_wolf_updates
 from aaa_core.sector_radar import (
     detect_sector_anomalies,
@@ -1055,6 +1051,38 @@ def quote_tick(q: dict, now: datetime) -> datetime | None:
     return tick if 930 <= hm <= 1130 or 1300 <= hm <= 1500 else None
 
 
+def notify_rotation(state: dict, plan: RotationPlan, quotes: dict, now: datetime) -> None:
+    """仅使用当日有效行情。无效均价不参与判断，发送失败不占用其他提醒。"""
+    if state.get("date") != plan.day or now.date().isoformat() != plan.day:
+        return
+    source = quotes.get(plan.source) or {}
+    target = quotes.get(plan.target) or {}
+    if not quote_tick(source, now):
+        source = {}
+    target_tick = quote_tick(target, now)
+    if blocked(state, plan.target):
+        target_tick = None
+    memory = state.setdefault("chi_rotation", {}).setdefault(plan.key, {})
+    before = memory.copy()
+    alerts = rotation_alerts(plan, source, target, int(target_tick.timestamp()) if target_tick else 0,
+                             memory, state["last_alert"])
+    if memory != before:
+        save_daily_state(state)
+    for alert in alerts:
+        code = alert["code"]
+        kind = "CHI_ROT_" + alert["kind"].upper()
+        body = alert["body"]
+        if alert["kind"] == "support" and (
+            state.get("market_regime") == "DEFENSE" or is_broad_market_broken(state)[0]
+        ):
+            body += "\n\n**宽基防守中，仅作观察。**"
+        if push_wechat(alert["title"], body, meta={"signal_type": kind, "code": code, "plan": plan.key}):
+            mark_alert_sent(state, alert["key"])
+            q = quotes[code]
+            name = plan.source_name if code == plan.source else plan.target_name
+            log_signal(kind, code, name, q["price"], q.get("vwap") or 0, q["pct"], plan.key)
+
+
 def lock_structure(
     state: dict, code: str, base: dict, q: dict, *, opening: bool = False, prev_td: str | None = None
 ) -> None:
@@ -1429,6 +1457,9 @@ def premarket_report(today: str, baselines: dict, *, preview: bool) -> tuple[str
             pre_notes.append('🚨 恐慌雷达触发')
         if pre_notes:
             sections.append('｜'.join(pre_notes))
+    plan = rotation_plan(load_chi_pool(), today)
+    if plan:
+        sections.append(plan.overview())
     sections.append('### 固定持仓 · 结构与仓位')
     for h in HOLDINGS:
         code = h['tx_code']
@@ -1744,7 +1775,9 @@ def run_monitor_loop() -> None:
                 daily_state["stale_wl_warned"] = True
                 save_daily_state(daily_state)
 
-        chi_stocks = get_chi_stocks()
+        chi_data = load_chi_pool()
+        chi_stocks = get_chi_stocks(data=chi_data)
+        rotation = rotation_plan(chi_data, today_str)
         chi_map = {s["tx_code"]: s for s in chi_stocks}
         name_map = {h["tx_code"]: h["name"] for h in HOLDINGS}
         for w in watchlist:
@@ -1908,6 +1941,10 @@ def run_monitor_loop() -> None:
                     adv = f'{reason}，暂停低吸，核对可卖仓位'
                 elif not fresh:
                     adv = '基线时效不足，暂停低吸判断'
+                elif rotation and code == rotation.source:
+                    adv = f"轮动来源，单独关注 +{rotation.threshold:g}% 观察线及触及后的回落"
+                elif rotation and code == rotation.target:
+                    adv = "轮动观察，等待盘中均价承接确认"
                 elif b['structure']['rebound']:
                     adv = 'B反未确认反转，早盘水下仅作模拟观察，不作补仓依据'
                 elif not allow_pos_t:
@@ -1984,7 +2021,7 @@ def run_monitor_loop() -> None:
             if sec_rank:
                 lines.append("\n### 三、竞价领跑板块\n- " + "、".join(f"{n}({g:+.2f}%)" for g, n in sec_rank[:3]))
             chi_auc = format_chi_auction_block(
-                quotes, auction_snap, describe_auction,
+                quotes, auction_snap, describe_auction, today_str=today_str, data=chi_data,
                 cash_pct=cash_pct, swap_hint=_pick_swap_candidates(quotes, trend_baselines),
             )
             if chi_auc:
@@ -1997,6 +2034,9 @@ def run_monitor_loop() -> None:
         if hm < 930:
             time.sleep(10)
             continue
+
+        if rotation and 931 <= hm <= 1450:
+            notify_rotation(daily_state, rotation, quotes, datetime.now(BJ_TZ))
 
         now_ts = time.time()
         sentiment = fetch_market_sentiment(today_str, cache_ttl=180)
@@ -2635,6 +2675,9 @@ def run_monitor_loop() -> None:
             _chi_defense_block = (daily_state.get("market_regime") == "DEFENSE") or is_broad_market_broken(daily_state)[0]
             for cs in chi_stocks:
                 code, name = cs["tx_code"], cs["name"]
+                # 轮动标的单独观察，避免普通池在兑现与等承接阶段同时提示买入。
+                if rotation and code in (rotation.source, rotation.target):
+                    continue
                 if code in wl_codes or code in hold_codes:
                     continue
                 q = quotes.get(code)

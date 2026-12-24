@@ -1,0 +1,27 @@
+{
+  "date": "2026-12-24",
+  "bull_env": false,
+  "relay_friendly": true,
+  "items": [
+    {
+      "tx_code": "sh688498",
+      "name": "源杰科技",
+      "tag": "核心急跌B反",
+      "tier": "CORE_B_REBOUND",
+      "tier_label": "V3.5·核心急跌B反",
+      "ma55_dist": -8.07,
+      "suggested_pos": "弱市轻仓 ≤8%（可优先由弱势旧仓置换）",
+      "relay_gate": "NORMAL"
+    },
+    {
+      "tx_code": "sz002617",
+      "name": "露笑科技",
+      "tag": "Sequoia停机坪+龙回头缩量踩线",
+      "tier": "DRAGON_PULLBACK",
+      "tier_label": "V3.5·龙回头缩量踩线",
+      "ma55_dist": -1.19,
+      "suggested_pos": "弱市轻仓 ≤8%（可优先由弱势旧仓置换）",
+      "relay_gate": "NORMAL"
+    }
+  ]
+}

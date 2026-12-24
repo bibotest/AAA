@@ -136,25 +136,40 @@ class V36UnitTest(unittest.TestCase):
         from aaa_core import chi_pool
         import sync_daily_minutes as sdm
         stocks = chi_pool.get_chi_stocks()
-        self.assertEqual(len(stocks), 12)
-        self.assertEqual(chi_pool.format_chi_badge("sz300461"), "【池哥哥同观点】")
+        self.assertEqual(len(stocks), 4)
+        self.assertEqual(chi_pool.format_chi_badge("sz300674"), "【池哥哥同观点】")
+        self.assertEqual(chi_pool.format_chi_badge("sz300508"), "【池哥哥同观点】")
         self.assertEqual(chi_pool.format_chi_badge("sz300502"), "")
         block = chi_pool.format_chi_auction_block(
-            {"sz300461": {"open": 30.0, "gap_pct": 6.5}, "sh605118": {"open": 20.0, "gap_pct": 1.1}, "sz002530": {"open": 10.0, "gap_pct": 2.2}},
-            cash_pct=4.0,
+            {"sz300674": {"open": 24.18, "gap_pct": 6.5}, "sz300508": {"open": 64.70, "gap_pct": 1.1}, "sh603080": {"open": 39.45, "gap_pct": 2.2}},
+            cash_pct=4.0, today_str="2026-12-25",
             swap_hint="优先可卖弱势旧仓：新易盛(-1.20%)",
         )
-        self.assertIn("田中精机", block)
-        self.assertIn("[高开防追·仅观察]", block)
-        self.assertIn("[★底部承接·可买/可换仓]", block)
+        self.assertIn("宇信科技", block)
+        self.assertIn("[轮动来源·只观察冲高与回落]", block)
+        self.assertIn("[轮动目标·等盘中承接确认]", block)
         self.assertIn("[★高确定性·可买/可换仓]", block)
         self.assertIn("确定性买入/换仓提醒", block)
         self.assertIn("允许直接卖出/减仓弱势旧仓置换买入", block)
+        plan = chi_pool.rotation_plan(chi_pool.load_chi_pool(), "2026-12-25")
+        self.assertEqual((plan.source, plan.target), ("sz300674", "sz300508"))
+        self.assertEqual(block.count("可买/可换仓"), 1)
         targets = sdm.collect_target_codes(include_market_hot=False)
         secids = {sid for sid, _ in targets}
-        self.assertIn("0.300461", secids)
-        self.assertIn("1.605118", secids)
+        self.assertIn("0.300674", secids)
+        self.assertIn("0.300508", secids)
+        self.assertIn("1.603080", secids)
+        self.assertIn("0.000026", secids)
 
+
+    def test_resolve_default_review_date_before_open_and_weekend(self) -> None:
+        from datetime import datetime, timezone, timedelta
+        import sync_daily_minutes as sdm
+        bj = timezone(timedelta(hours=8))
+        self.assertEqual(sdm.resolve_default_review_date(datetime(2026, 12, 25, 1, 15, tzinfo=bj)), "2026-12-24")
+        self.assertEqual(sdm.resolve_default_review_date(datetime(2026, 12, 25, 9, 29, tzinfo=bj)), "2026-12-24")
+        self.assertEqual(sdm.resolve_default_review_date(datetime(2026, 12, 25, 9, 30, tzinfo=bj)), "2026-12-25")
+        self.assertEqual(sdm.resolve_default_review_date(datetime(2026, 12, 26, 14, 0, tzinfo=bj)), "2026-12-25")
 
     def test_ma55_60m_two_bar_break_alerts_once_and_resets(self) -> None:
         import intraday_minute_monitor as imm

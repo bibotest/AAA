@@ -1,0 +1,1035 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>AAA 热点轮动雷达 & 全周期量价复盘台 · 2026-12-23</title>
+<style>
+  :root {
+    --bg: #f4f6fb;
+    --card: #ffffff;
+    --card-border: #e6eaf2;
+    --text: #182030;
+    --muted: #647087;
+    --pill-active: #182030;
+    --pill-active-text: #ffffff;
+    --up: #d93025;
+    --down: #0f9d58;
+    --r1: #8b0000; --r1-t: #ffffff;
+    --r2: #c62828; --r2-t: #ffffff;
+    --r3: #e35d52; --r3-t: #ffffff;
+    --r4: #f2a68a; --r4-t: #2b1810;
+    --r5: #f8dfa3; --r5-t: #3b2a06;
+    --r6: #edf0f5; --r6-t: #475569;
+    --r7: #f7f8fb; --r7-t: #94a3b8;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    background: linear-gradient(180deg, #eef4f9 0%, #f5f7fb 40%, #f8f9fc 100%);
+    color: var(--text);
+    min-height: 100vh;
+  }
+  .wrap { max-width: 1400px; margin: 0 auto; padding: 18px 20px 44px; }
+  .topbar {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+    gap: 12px; margin-bottom: 14px;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; }
+  .dot {
+    width: 11px; height: 11px; border-radius: 50%;
+    background: #10b981; box-shadow: 0 0 0 4px rgba(16,185,129,0.18);
+  }
+  .brand h1 { margin: 0; font-size: 20px; font-weight: 700; letter-spacing: -0.2px; }
+  .brand .sub { font-size: 12.5px; color: var(--muted); }
+  .meta-pills { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .pill {
+    background: #ffffff; border: 1px solid var(--card-border); border-radius: 999px;
+    padding: 5px 12px; font-size: 12px; color: #334155; font-weight: 500;
+  }
+  .pill.warn { background: #fef3c7; border-color: #fde68a; color: #92400e; }
+  .pill.ok { background: #ecfdf5; border-color: #a7f3d0; color: #065f46; }
+  .btn-refresh {
+    cursor: pointer; background: #182030; color: #fff; border: none; border-radius: 999px;
+    padding: 6px 14px; font-size: 12px; font-weight: 600;
+  }
+
+  .nav-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
+  .nav-tab {
+    cursor: pointer; border: 1px solid transparent; background: rgba(255,255,255,0.8);
+    color: #475569; padding: 8px 16px; border-radius: 999px; font-size: 13.5px; font-weight: 600;
+    transition: all 0.15s ease;
+  }
+  .nav-tab:hover { background: #ffffff; color: var(--text); }
+  .nav-tab.active { background: var(--pill-active); color: var(--pill-active-text); box-shadow: 0 4px 12px rgba(24,32,48,0.16); }
+
+  .panel { display: none; }
+  .panel.active { display: block; }
+
+  .card {
+    background: var(--card); border: 1px solid var(--card-border); border-radius: 16px;
+    padding: 18px 20px; box-shadow: 0 4px 20px rgba(15,23,42,0.04); margin-bottom: 16px;
+  }
+  .card-head {
+    display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+    gap: 10px; margin-bottom: 12px;
+  }
+  .card-title { font-size: 16px; font-weight: 700; margin: 0; }
+  .card-note { font-size: 12px; color: var(--muted); }
+
+  .filter-bar { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; align-items: center; }
+  .chip {
+    cursor: pointer; border: 1px solid #dbe2ee; background: #f8fafc; color: #475569;
+    padding: 5px 11px; border-radius: 999px; font-size: 12px; font-weight: 600;
+  }
+  .chip:hover { border-color: #94a3b8; color: #0f172a; }
+  .chip.active { background: #1e293b; color: #fff; border-color: #1e293b; }
+  .chip.blue.active { background: #2563eb; border-color: #2563eb; color: #fff; }
+
+  /* 热度日历 */
+  .cal-scroll { overflow-x: auto; padding-bottom: 6px; }
+  table.cal { border-collapse: separate; border-spacing: 4px; width: 100%; min-width: 900px; }
+  table.cal th { font-size: 11.5px; font-weight: 600; color: var(--muted); text-align: center; padding: 4px 2px; white-space: nowrap; }
+  table.cal th:first-child { text-align: left; padding-left: 6px; min-width: 170px; }
+  table.cal td.bname { font-size: 13px; font-weight: 600; white-space: nowrap; padding: 4px 8px 4px 6px; color: #1e293b; }
+  table.cal td.bname .avg { font-size: 11px; font-weight: 500; color: #94a3b8; margin-left: 4px; }
+  table.cal td.bname .htag { display: inline-block; margin-left: 5px; padding: 1px 6px; border-radius: 999px; font-size: 10.5px; background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe; }
+  table.cal td.cell { text-align: center; font-size: 12px; font-weight: 700; border-radius: 6px; height: 30px; min-width: 44px; cursor: default; transition: transform 0.1s ease; }
+  table.cal td.cell:hover { transform: scale(1.08); outline: 2px solid #1e293b; z-index: 2; position: relative; }
+  .r1 { background: var(--r1); color: var(--r1-t); }
+  .r2 { background: var(--r2); color: var(--r2-t); }
+  .r3 { background: var(--r3); color: var(--r3-t); }
+  .r4 { background: var(--r4); color: var(--r4-t); }
+  .r5 { background: var(--r5); color: var(--r5-t); }
+  .r6 { background: var(--r6); color: var(--r6-t); font-weight: 600; }
+  .r7 { background: var(--r7); color: var(--r7-t); font-weight: 500; }
+  .legend { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 12px; font-size: 11.5px; color: var(--muted); }
+  .leg-item { display: inline-flex; align-items: center; gap: 4px; }
+  .leg-box { width: 16px; height: 10px; border-radius: 3px; display: inline-block; }
+
+  /* 发酵卡片 */
+  .feed-list { display: flex; flex-direction: column; gap: 12px; }
+  .feed-card {
+    border-radius: 16px; padding: 16px 18px; border: 1px solid #e7e2d3;
+    background: linear-gradient(135deg, #fffdf7 0%, #f9f5e7 100%);
+  }
+  .feed-card.heating { border-color: #f3d2a2; background: linear-gradient(135deg, #fffaf0 0%, #f8ecd5 100%); }
+  .feed-card.bearish { border-color: #fecaca; background: linear-gradient(135deg, #fff7f7 0%, #fee2e2 100%); }
+  .feed-top { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; font-size: 12px; color: #647087; }
+  .idx-badge { background: #f3e8c8; color: #854d0e; font-weight: 700; padding: 2px 8px; border-radius: 999px; }
+  .heat-pill { background: #ffedd5; color: #c2410c; font-weight: 700; padding: 2px 9px; border-radius: 999px; }
+  .heat-pill.cool { background: #e0f2fe; color: #0369a1; }
+  .impact-pill { background: #dc2626; color: #fff; font-weight: 700; padding: 2px 9px; border-radius: 999px; }
+  .impact-pill.bull { background: #059669; }
+  .feed-title { font-size: 15.5px; font-weight: 700; color: #111827; margin: 0 0 6px; line-height: 1.45; }
+  .feed-summary { font-size: 13px; color: #475569; margin: 0 0 10px; line-height: 1.5; }
+  .feed-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12px; color: #475569; }
+  .tag-cat { background: #e6f4ea; color: #137333; padding: 2px 9px; border-radius: 999px; font-weight: 600; }
+  .tag-hold { background: #fee2e2; color: #b91c1c; padding: 2px 9px; border-radius: 999px; font-weight: 700; }
+  .feed-foot a { color: #1d4ed8; text-decoration: none; font-weight: 600; }
+  .feed-sources { margin-top: 8px; padding-top: 8px; border-top: 1px dashed rgba(100,116,139,0.22); font-size: 11.5px; color: #64748b; }
+
+  /* 个股量价图表 */
+  .chart-toolbar {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+    gap: 10px; margin-bottom: 10px;
+  }
+  .chart-input-group { display: flex; align-items: center; gap: 6px; }
+  .code-input {
+    border: 1px solid #cbd5e1; border-radius: 999px; padding: 5px 12px; width: 140px;
+    font-size: 13px; outline: none;
+  }
+  .code-input:focus { border-color: #2563eb; }
+  .chart-summary {
+    display: flex; flex-wrap: wrap; gap: 14px; align-items: center;
+    background: #f8fafc; border: 1px solid #e6eaf2; border-radius: 12px;
+    padding: 8px 14px; margin-bottom: 10px; font-size: 12.5px;
+  }
+  .c-up { color: var(--up); font-weight: 700; }
+  .c-down { color: var(--down); font-weight: 700; }
+  .canvas-wrap {
+    position: relative; width: 100%; height: 520px; border: 1px solid #e6eaf2;
+    border-radius: 12px; background: #ffffff; overflow: hidden; cursor: crosshair;
+    user-select: none;
+  }
+  canvas#kline-canvas { width: 100%; height: 100%; display: block; }
+  .crosshair-bar {
+    margin-top: 8px; padding: 8px 12px; border-radius: 10px; background: #f8fafc;
+    border: 1px solid #e6eaf2; font-size: 12.5px; color: #334155;
+    display: flex; flex-wrap: wrap; gap: 12px; font-variant-numeric: tabular-nums;
+  }
+  .zoom-hint { font-size: 11.5px; color: #94a3b8; margin-left: auto; }
+
+  .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 16px; }
+  table.simple { width: 100%; border-collapse: collapse; font-size: 13px; }
+  table.simple th, table.simple td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #eef2f7; }
+  table.simple th { color: var(--muted); font-size: 12px; font-weight: 600; }
+  .status-ok { color: #059669; font-weight: 700; }
+  .status-fail { color: #dc2626; font-weight: 700; }
+  .status-wait { color: #d97706; font-weight: 600; }
+  .empty { text-align: center; color: var(--muted); padding: 32px 12px; font-size: 13.5px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="topbar">
+    <div class="brand">
+      <span class="dot"></span>
+      <div>
+        <h1>AAA 热点轮动雷达 & 全周期量价复盘台</h1>
+        <div class="sub">东方财富 20 日概念轮动 · 多源发酵情报 · 全周期红买绿卖金额拆解</div>
+      </div>
+    </div>
+    <div class="meta-pills" id="meta-pills"></div>
+  </div>
+
+  <div class="nav-tabs">
+    <button class="nav-tab active" data-tab="calendar">20 日轮动日历</button>
+    <button class="nav-tab" data-tab="ferment">正在发酵热点</button>
+    <button class="nav-tab" data-tab="kline">个股分时与全周期 K 线</button>
+    <button class="nav-tab" data-tab="review">今日持仓与观察池</button>
+    <button class="nav-tab" data-tab="sources">数据源状态</button>
+  </div>
+
+  <section id="tab-calendar" class="panel active">
+    <div class="card">
+      <div class="card-head">
+        <h2 class="card-title">近 20 日概念板块热度日历</h2>
+        <span class="card-note">行 = 东方财富概念板块（已剔除大杂烩）· 按 20 日均排名排序 · 格内数字 = 当日综合排名</span>
+      </div>
+      <div class="filter-bar" id="cal-filters">
+        <button class="chip active" data-filter="all">全部主线</button>
+        <button class="chip" data-filter="holdings">仅看持仓/池哥哥相关</button>
+        <button class="chip" data-filter="top15">最新一日 Top 15</button>
+      </div>
+      <div class="cal-scroll" id="cal-container"></div>
+      <div class="legend">
+        <span>排名色阶：</span>
+        <span class="leg-item"><i class="leg-box r1"></i>1–3</span>
+        <span class="leg-item"><i class="leg-box r2"></i>4–6</span>
+        <span class="leg-item"><i class="leg-box r3"></i>7–10</span>
+        <span class="leg-item"><i class="leg-box r4"></i>11–15</span>
+        <span class="leg-item"><i class="leg-box r5"></i>16–25</span>
+        <span class="leg-item"><i class="leg-box r6"></i>26–60</span>
+        <span class="leg-item"><i class="leg-box r7"></i>60+</span>
+      </div>
+    </div>
+  </section>
+
+  <section id="tab-ferment" class="panel">
+    <div class="card">
+      <div class="card-head">
+        <h2 class="card-title">正在发酵 · 多源情报聚类雷达</h2>
+        <span class="card-note">按独立报道数、近 1 小时增量（Δ1h）与持仓/利空利好关联综合排序</span>
+      </div>
+      <div class="filter-bar" id="feed-filters"></div>
+      <div class="feed-list" id="feed-list"></div>
+    </div>
+  </section>
+
+  <section id="tab-kline" class="panel">
+    <div class="card">
+      <div class="chart-toolbar">
+        <div class="filter-bar" style="margin:0" id="symbol-chips"></div>
+        <div class="chart-input-group">
+          <input id="code-input" class="code-input" placeholder="输入代码如 300508" />
+          <button class="chip active" id="btn-load-code">查看</button>
+        </div>
+      </div>
+      <div class="chart-toolbar">
+        <div class="filter-bar" style="margin:0" id="period-chips">
+          <button class="chip blue" data-p="15s">15秒</button>
+          <button class="chip blue active" data-p="60s">60秒</button>
+          <button class="chip blue" data-p="300s">300秒</button>
+          <span style="color:#cbd5e1">|</span>
+          <button class="chip blue" data-p="1m">1分</button>
+          <button class="chip blue" data-p="5m">5分</button>
+          <button class="chip blue" data-p="15m">15分</button>
+          <button class="chip blue" data-p="30m">30分</button>
+          <button class="chip blue" data-p="60m">60分</button>
+          <button class="chip blue" data-p="day">日K</button>
+          <button class="chip blue" data-p="week">周K</button>
+          <button class="chip blue" data-p="month">月K</button>
+        </div>
+        <div class="filter-bar" style="margin:0">
+          <button class="chip active" data-vmode="amt">柱高：金额</button>
+          <button class="chip" data-vmode="vol">柱高：成交量</button>
+          <button class="chip" id="btn-zoom-in">放大 +</button>
+          <button class="chip" id="btn-zoom-out">缩小 -</button>
+          <button class="chip" id="btn-zoom-reset">重置视野</button>
+        </div>
+      </div>
+
+      <div class="chart-summary" id="chart-summary">请选择标的查看分时或全周期 K 线</div>
+      <div class="canvas-wrap" id="canvas-wrap">
+        <canvas id="kline-canvas"></canvas>
+      </div>
+      <div class="crosshair-bar" id="crosshair-bar">
+        <span>移动鼠标悬停任意 K 线查看精确 <b>红买金额 / 绿卖金额 / 占比 / MA55 / 笔数</b></span>
+        <span class="zoom-hint">滚轮缩放 · 按住左键拖动平移</span>
+      </div>
+    </div>
+  </section>
+
+  <section id="tab-review" class="panel">
+    <div class="card">
+      <div class="card-head">
+        <h2 class="card-title">当前实盘持仓 · 风控与多周期坐标</h2>
+        <span class="card-note" id="pos-date-note"></span>
+      </div>
+      <div class="cal-scroll" id="holdings-box"></div>
+    </div>
+    <div class="grid-2">
+      <div class="card">
+        <div class="card-head">
+          <h2 class="card-title">F8-A 量化波段前瞻模拟账户（冻结参数）</h2>
+          <span class="card-note" id="f8a-note">独立前瞻 · 正常5槽 / 回撤10%限2槽</span>
+        </div>
+        <div id="f8a-box"></div>
+      </div>
+      <div class="card">
+        <div class="card-head">
+          <h2 class="card-title">D 强趋势观察池（Close ≤ MA20×1.15）</h2>
+          <span class="card-note" id="dtrend-note">独立人工观察 · 不混入 F8-A</span>
+        </div>
+        <div id="dtrend-box"></div>
+      </div>
+    </div>
+    <div class="grid-2">
+      <div class="card">
+        <div class="card-head">
+          <h2 class="card-title">明日观察池（watchlist.json）</h2>
+          <span class="card-note" id="wl-note"></span>
+        </div>
+        <div id="watchlist-box"></div>
+      </div>
+      <div class="card">
+        <div class="card-head">
+          <h2 class="card-title">池哥哥策略池（chi_pool.json）</h2>
+          <span class="card-note">自动参与板块高亮与新闻关联</span>
+        </div>
+        <div id="chi-box"></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="tab-sources" class="panel">
+    <div class="card">
+      <div class="card-head">
+        <h2 class="card-title">数据源连通性与配置状态</h2>
+        <span class="card-note">配置文件：radar_sources.json（白天配好 X List 或海外 RSS 后把 enabled 改为 true 即可启用）</span>
+      </div>
+      <div id="sources-box"></div>
+    </div>
+  </section>
+</div>
+
+<script>
+const DATA = {"built_at": "2026-12-24 00:43", "data_date": "2026-12-23", "serve_mode": false, "calendar": {"dates": ["2026-11-26", "2026-11-27", "2026-11-30", "2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04", "2026-12-07", "2026-12-08", "2026-12-09", "2026-12-10", "2026-12-11", "2026-12-14", "2026-12-15", "2026-12-16", "2026-12-17", "2026-12-18", "2026-12-21", "2026-12-22", "2026-12-23"], "latest_date": "2026-12-23", "rows": [{"board_code": "BK1637", "board_name": "东方财富热股", "cells": {"2026-11-26": {"rank": 1, "pct": 2.41, "amt_yi": 1989.7, "top_stock": "", "top_stock_pct": 0.0}, "2026-11-27": {"rank": 20, "pct": 6.27, "amt_yi": 2520.8, "top_stock": "", "top_stock_pct": 0.0}, "2026-11-30": {"rank": 2, "pct": 8.55, "amt_yi": 3991.9, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-01": {"rank": 42, "pct": -1.23, "amt_yi": 3458.7, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-02": {"rank": 2, "pct": 2.36, "amt_yi": 2397.1, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-03": {"rank": 37, "pct": 0.34, "amt_yi": 2150.8, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-04": {"rank": 22, "pct": -2.54, "amt_yi": 1988.5, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-07": {"rank": 21, "pct": -0.53, "amt_yi": 2765.2, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-08": {"rank": 47, "pct": 1.47, "amt_yi": 2083.5, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-09": {"rank": 1, "pct": 0.58, "amt_yi": 1896.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-10": {"rank": 1, "pct": 2.06, "amt_yi": 2469.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-11": {"rank": 10, "pct": 0.27, "amt_yi": 2322.5, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-14": {"rank": 1, "pct": 1.65, "amt_yi": 1651.6, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-15": {"rank": 59, "pct": -2.69, "amt_yi": 1816.5, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-16": {"rank": 40, "pct": -0.98, "amt_yi": 2257.2, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-17": {"rank": 14, "pct": 0.17, "amt_yi": 2462.8, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-18": {"rank": 2, "pct": 0.41, "amt_yi": 2158.6, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-21": {"rank": 17, "pct": 2.0, "amt_yi": 1403.5, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-22": {"rank": 39, "pct": -1.42, "amt_yi": 1419.4, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-23": {"rank": 10, "pct": -1.03, "amt_yi": 2019.2, "top_stock": "嘉美包装", "top_stock_pct": 10.03}}, "matched_holdings": ["金财互联(002530)", "秦川机床(000837)", "力鼎光电(605118)"], "avg_rank": 19.4, "latest_rank": 10, "top15_days": 10}, {"board_code": "BK1638", "board_name": "最近多板", "cells": {"2026-11-26": {"rank": 3, "pct": 1.01, "amt_yi": 901.4, "top_stock": "", "top_stock_pct": 0.0}, "2026-11-27": {"rank": 45, "pct": 4.49, "amt_yi": 1273.8, "top_stock": "", "top_stock_pct": 0.0}, "2026-11-30": {"rank": 1, "pct": 8.12, "amt_yi": 6639.6, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-01": {"rank": 33, "pct": -1.09, "amt_yi": 6325.3, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-02": {"rank": 1, "pct": 3.23, "amt_yi": 3635.9, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-03": {"rank": 53, "pct": -0.77, "amt_yi": 3326.1, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-04": {"rank": 41, "pct": -3.34, "amt_yi": 2250.1, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-07": {"rank": 66, "pct": -1.94, "amt_yi": 1614.8, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-08": {"rank": 43, "pct": 1.9, "amt_yi": 1195.5, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-09": {"rank": 2, "pct": 0.15, "amt_yi": 1683.4, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-10": {"rank": 2, "pct": 2.01, "amt_yi": 1392.5, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-11": {"rank": 3, "pct": 1.02, "amt_yi": 1012.3, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-14": {"rank": 2, "pct": 1.83, "amt_yi": 920.5, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-15": {"rank": 52, "pct": -1.04, "amt_yi": 911.4, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-16": {"rank": 44, "pct": -0.8, "amt_yi": 929.1, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-17": {"rank": 11, "pct": 0.41, "amt_yi": 787.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-18": {"rank": 3, "pct": 1.45, "amt_yi": 785.7, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-21": {"rank": 7, "pct": 2.67, "amt_yi": 828.4, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-22": {"rank": 12, "pct": -0.93, "amt_yi": 1299.4, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-23": {"rank": 21, "pct": -1.14, "amt_yi": 971.2, "top_stock": "粤宏远Ａ", "top_stock_pct": 9.93}}, "matched_holdings": ["金财互联(002530)", "宇环数控(002903)", "中重科技(603135)"], "avg_rank": 22.2, "latest_rank": 21, "top15_days": 11}, {"board_code": "BK0683", "board_name": "央国企改革", "cells": {"2026-11-26": {"rank": 10, "pct": -0.05, "amt_yi": 3443.8, "top_stock": "", "top_stock_pct": 0.0}, "2026-11-27": {"rank": 33, "pct": 5.0, "amt_yi": 4964.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-11-30": {"rank": 37, "pct": 2.27, "amt_yi": 5502.4, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-01": {"rank": 7, "pct": -0.65, "amt_yi": 4703.7, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-02": {"rank": 34, "pct": 0.71, "amt_yi": 4523.3, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-03": {"rank": 6, "pct": 0.85, "amt_yi": 4259.8, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-04": {"rank": 27, "pct": -3.19, "amt_yi": 5168.5, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-07": {"rank": 23, "pct": -0.69, "amt_yi": 4232.1, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-08": {"rank": 18, "pct": 2.94, "amt_yi": 4238.3, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-09": {"rank": 36, "pct": -1.04, "amt_yi": 3814.5, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-10": {"rank": 23, "pct": 1.33, "amt_yi": 4438.8, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-11": {"rank": 2, "pct": 0.38, "amt_yi": 4831.5, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-14": {"rank": 11, "pct": 0.88, "amt_yi": 4259.3, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-15": {"rank": 34, "pct": -0.58, "amt_yi": 3652.1, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-16": {"rank": 43, "pct": -1.03, "amt_yi": 3383.7, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-17": {"rank": 35, "pct": -0.08, "amt_yi": 3227.6, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-18": {"rank": 5, "pct": -0.07, "amt_yi": 3419.5, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-21": {"rank": 28, "pct": 1.58, "amt_yi": 3529.1, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-22": {"rank": 15, "pct": -1.17, "amt_yi": 3602.3, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-23": {"rank": 49, "pct": -1.75, "amt_yi": 3391.6, "top_stock": "广东鸿图", "top_stock_pct": 9.99}}, "matched_holdings": [], "avg_rank": 23.8, "latest_rank": 49, "top15_days": 7}, {"board_code": "BK1663", "board_name": "大盘股", "cells": {"2026-11-26": {"rank": 5, "pct": 0.04, "amt_yi": 4395.1, "top_stock": "", "top_stock_pct": 0.0}, "2026-11-27": {"rank": 22, "pct": 5.72, "amt_yi": 7251.1, "top_stock": "", "top_stock_pct": 0.0}, "2026-11-30": {"rank": 30, "pct": 2.63, "amt_yi": 8547.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-01": {"rank": 4, "pct": -0.62, "amt_yi": 6265.1, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-02": {"rank": 39, "pct": 0.4, "amt_yi": 5965.2, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-03": {"rank": 49, "pct": -0.21, "amt_yi": 4686.2, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-04": {"rank": 7, "pct": -2.13, "amt_yi": 6646.8, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-07": {"rank": 11, "pct": -0.41, "amt_yi": 5195.4, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-08": {"rank": 41, "pct": 1.58, "amt_yi": 4874.4, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-09": {"rank": 3, "pct": -0.36, "amt_yi": 4429.2, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-10": {"rank": 48, "pct": 0.88, "amt_yi": 5471.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-11": {"rank": 59, "pct": -1.13, "amt_yi": 5867.9, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-14": {"rank": 46, "pct": 0.32, "amt_yi": 4380.6, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-15": {"rank": 10, "pct": -0.05, "amt_yi": 3917.9, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-16": {"rank": 4, "pct": -0.04, "amt_yi": 4348.2, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-17": {"rank": 36, "pct": -0.09, "amt_yi": 4224.4, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-18": {"rank": 8, "pct": -0.25, "amt_yi": 4009.2, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-21": {"rank": 49, "pct": 0.27, "amt_yi": 3696.4, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-22": {"rank": 22, "pct": -1.26, "amt_yi": 4224.2, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-23": {"rank": 25, "pct": -1.27, "amt_yi": 3932.5, "top_stock": "摩尔线程-U", "top_stock_pct": 5.09}}, "matched_holdings": [], "avg_rank": 25.9, "latest_rank": 25, "top15_days": 8}, {"board_code": "BK1661", "board_name": "行业龙头", "cells": {"2026-11-26": {"rank": 16, "pct": -0.17, "amt_yi": 1550.4, "top_stock": "", "top_stock_pct": 0.0}, "2026-11-27": {"rank": 39, "pct": 4.41, "amt_yi": 2520.2, "top_stock": "", "top_stock_pct": 0.0}, "2026-11-30": {"rank": 46, "pct": 1.76, "amt_yi": 2793.6, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-01": {"rank": 6, "pct": -0.41, "amt_yi": 1978.2, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-02": {"rank": 54, "pct": 0.04, "amt_yi": 1860.7, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-03": {"rank": 51, "pct": -0.18, "amt_yi": 1412.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-04": {"rank": 4, "pct": -1.65, "amt_yi": 2135.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-07": {"rank": 2, "pct": 0.23, "amt_yi": 1711.1, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-08": {"rank": 51, "pct": 1.29, "amt_yi": 1572.7, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-09": {"rank": 10, "pct": -0.47, "amt_yi": 1427.8, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-10": {"rank": 53, "pct": 0.79, "amt_yi": 1641.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-11": {"rank": 42, "pct": -0.52, "amt_yi": 1916.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-14": {"rank": 44, "pct": 0.55, "amt_yi": 1411.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-15": {"rank": 14, "pct": -0.1, "amt_yi": 1230.8, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-16": {"rank": 12, "pct": -0.19, "amt_yi": 1350.2, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-17": {"rank": 54, "pct": -0.27, "amt_yi": 1360.9, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-18": {"rank": 13, "pct": -0.2, "amt_yi": 1346.1, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-21": {"rank": 52, "pct": 0.38, "amt_yi": 1215.5, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-22": {"rank": 1, "pct": -0.48, "amt_yi": 1387.8, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-23": {"rank": 7, "pct": -0.8, "amt_yi": 1312.2, "top_stock": "中海油服", "top_stock_pct": 2.2}}, "matched_holdings": ["招商蛇口(001979)"], "avg_rank": 28.6, "latest_rank": 7, "top15_days": 9}, {"board_code": "BK1689", "board_name": "基金减仓", "cells": {"2026-11-26": {"rank": 49, "pct": -0.59, "amt_yi": 6820.1, "top_stock": "", "top_stock_pct": 0.0}, "2026-11-27": {"rank": 1, "pct": 7.75, "amt_yi": 10895.1, "top_stock": "", "top_stock_pct": 0.0}, "2026-11-30": {"rank": 4, "pct": 3.97, "amt_yi": 13169.1, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-01": {"rank": 30, "pct": -1.02, "amt_yi": 10313.5, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-02": {"rank": 8, "pct": 1.09, "amt_yi": 10001.1, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-03": {"rank": 26, "pct": 0.4, "amt_yi": 8362.8, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-04": {"rank": 38, "pct": -3.45, "amt_yi": 10868.8, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-07": {"rank": 43, "pct": -1.18, "amt_yi": 8545.9, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-08": {"rank": 4, "pct": 3.26, "amt_yi": 8203.8, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-09": {"rank": 29, "pct": -0.87, "amt_yi": 7286.9, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-10": {"rank": 8, "pct": 1.43, "amt_yi": 8963.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-11": {"rank": 37, "pct": -0.33, "amt_yi": 9218.5, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-14": {"rank": 20, "pct": 0.79, "amt_yi": 7546.7, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-15": {"rank": 6, "pct": 0.17, "amt_yi": 6805.6, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-16": {"rank": 10, "pct": -0.26, "amt_yi": 7486.5, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-17": {"rank": 5, "pct": 0.19, "amt_yi": 7149.1, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-18": {"rank": 44, "pct": -0.93, "amt_yi": 6789.8, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-21": {"rank": 20, "pct": 1.81, "amt_yi": 6884.6, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-22": {"rank": 37, "pct": -1.5, "amt_yi": 7462.7, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-23": {"rank": 158, "pct": -2.21, "amt_yi": 6733.4, "top_stock": "恒宝股份", "top_stock_pct": 10.01}}, "matched_holdings": [], "avg_rank": 28.9, "latest_rank": 158, "top15_days": 8}, {"board_code": "BK0712", "board_name": "一带一路", "cells": {"2026-11-26": {"rank": 9, "pct": 0.08, "amt_yi": 1146.8, "top_stock": "", "top_stock_pct": 0.0}, "2026-11-27": {"rank": 32, "pct": 5.5, "amt_yi": 1709.8, "top_stock": "", "top_stock_pct": 0.0}, "2026-11-30": {"rank": 36, "pct": 2.77, "amt_yi": 1858.4, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-01": {"rank": 22, "pct": -0.78, "amt_yi": 1521.7, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-02": {"rank": 33, "pct": 0.85, "amt_yi": 1500.4, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-03": {"rank": 12, "pct": 0.86, "amt_yi": 1332.2, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-04": {"rank": 53, "pct": -3.65, "amt_yi": 1658.8, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-07": {"rank": 40, "pct": -0.77, "amt_yi": 1308.6, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-08": {"rank": 14, "pct": 3.12, "amt_yi": 1295.1, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-09": {"rank": 31, "pct": -0.84, "amt_yi": 1285.9, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-10": {"rank": 36, "pct": 1.32, "amt_yi": 1365.7, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-11": {"rank": 9, "pct": 0.33, "amt_yi": 1489.3, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-14": {"rank": 9, "pct": 0.95, "amt_yi": 1404.7, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-15": {"rank": 44, "pct": -0.63, "amt_yi": 1223.8, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-16": {"rank": 50, "pct": -0.95, "amt_yi": 1125.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-17": {"rank": 23, "pct": 0.1, "amt_yi": 1135.5, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-18": {"rank": 14, "pct": -0.15, "amt_yi": 1124.8, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-21": {"rank": 32, "pct": 1.71, "amt_yi": 1124.4, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-22": {"rank": 28, "pct": -1.19, "amt_yi": 1157.9, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-23": {"rank": 53, "pct": -1.74, "amt_yi": 1152.7, "top_stock": "恒宝股份", "top_stock_pct": 10.01}}, "matched_holdings": [], "avg_rank": 29.0, "latest_rank": 53, "top15_days": 6}, {"board_code": "BK1717", "board_name": "题材股", "cells": {"2026-11-26": {"rank": 2, "pct": 2.5, "amt_yi": 873.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-11-27": {"rank": 50, "pct": 4.31, "amt_yi": 897.3, "top_stock": "", "top_stock_pct": 0.0}, "2026-11-30": {"rank": 3, "pct": 7.23, "amt_yi": 2341.4, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-01": {"rank": 55, "pct": -1.68, "amt_yi": 2866.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-02": {"rank": 3, "pct": 2.34, "amt_yi": 2008.4, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-03": {"rank": 61, "pct": -1.04, "amt_yi": 1771.9, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-04": {"rank": 17, "pct": -1.81, "amt_yi": 1437.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-07": {"rank": 54, "pct": -1.21, "amt_yi": 1429.6, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-08": {"rank": 68, "pct": 0.14, "amt_yi": 1056.2, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-09": {"rank": 5, "pct": -0.07, "amt_yi": 1000.9, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-10": {"rank": 4, "pct": 2.0, "amt_yi": 1244.8, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-11": {"rank": 46, "pct": -0.39, "amt_yi": 1242.9, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-14": {"rank": 10, "pct": 1.01, "amt_yi": 1044.4, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-15": {"rank": 67, "pct": -4.03, "amt_yi": 1077.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-16": {"rank": 64, "pct": -2.05, "amt_yi": 998.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-17": {"rank": 2, "pct": 0.94, "amt_yi": 1116.9, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-18": {"rank": 4, "pct": 0.46, "amt_yi": 1152.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-21": {"rank": 4, "pct": 3.12, "amt_yi": 886.9, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-22": {"rank": 57, "pct": -1.64, "amt_yi": 1014.7, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-23": {"rank": 17, "pct": -1.08, "amt_yi": 1009.3, "top_stock": "粤宏远Ａ", "top_stock_pct": 9.93}}, "matched_holdings": ["秦川机床(000837)", "力鼎光电(605118)"], "avg_rank": 29.6, "latest_rank": 17, "top15_days": 9}, {"board_code": "BK1725", "board_name": "低市盈率", "cells": {"2026-11-26": {"rank": 6, "pct": 0.3, "amt_yi": 947.2, "top_stock": "", "top_stock_pct": 0.0}, "2026-11-27": {"rank": 46, "pct": 3.78, "amt_yi": 1490.2, "top_stock": "", "top_stock_pct": 0.0}, "2026-11-30": {"rank": 55, "pct": 1.37, "amt_yi": 1600.8, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-01": {"rank": 3, "pct": -0.05, "amt_yi": 1231.3, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-02": {"rank": 60, "pct": -0.27, "amt_yi": 1026.7, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-03": {"rank": 45, "pct": 0.32, "amt_yi": 901.4, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-04": {"rank": 20, "pct": -2.17, "amt_yi": 1305.8, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-07": {"rank": 4, "pct": 0.49, "amt_yi": 1012.5, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-08": {"rank": 46, "pct": 1.86, "amt_yi": 1030.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-09": {"rank": 19, "pct": -0.52, "amt_yi": 949.4, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-10": {"rank": 60, "pct": 0.88, "amt_yi": 1075.7, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-11": {"rank": 36, "pct": -0.13, "amt_yi": 1283.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-14": {"rank": 13, "pct": 0.93, "amt_yi": 1102.7, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-15": {"rank": 26, "pct": -0.12, "amt_yi": 920.2, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-16": {"rank": 29, "pct": -0.47, "amt_yi": 862.9, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-17": {"rank": 52, "pct": -0.16, "amt_yi": 889.5, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-18": {"rank": 10, "pct": -0.09, "amt_yi": 854.5, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-21": {"rank": 60, "pct": 0.33, "amt_yi": 807.1, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-22": {"rank": 2, "pct": -0.15, "amt_yi": 842.4, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-23": {"rank": 5, "pct": -0.36, "amt_yi": 922.6, "top_stock": "九安医疗", "top_stock_pct": 4.71}}, "matched_holdings": [], "avg_rank": 29.9, "latest_rank": 5, "top15_days": 7}, {"board_code": "BK0568", "board_name": "深成500", "cells": {"2026-11-26": {"rank": 29, "pct": -0.32, "amt_yi": 3381.1, "top_stock": "", "top_stock_pct": 0.0}, "2026-11-27": {"rank": 9, "pct": 7.01, "amt_yi": 5529.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-11-30": {"rank": 14, "pct": 3.33, "amt_yi": 6603.7, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-01": {"rank": 19, "pct": -0.9, "amt_yi": 5205.3, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-02": {"rank": 29, "pct": 0.8, "amt_yi": 5131.5, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-03": {"rank": 39, "pct": 0.3, "amt_yi": 4482.6, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-04": {"rank": 25, "pct": -2.99, "amt_yi": 5689.4, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-07": {"rank": 14, "pct": -0.51, "amt_yi": 4499.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-08": {"rank": 36, "pct": 2.38, "amt_yi": 4114.9, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-09": {"rank": 26, "pct": -0.83, "amt_yi": 3603.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-10": {"rank": 32, "pct": 1.25, "amt_yi": 4488.6, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-11": {"rank": 45, "pct": -0.71, "amt_yi": 4558.1, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-14": {"rank": 34, "pct": 0.66, "amt_yi": 3807.5, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-15": {"rank": 8, "pct": 0.08, "amt_yi": 3503.1, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-16": {"rank": 7, "pct": -0.08, "amt_yi": 3924.1, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-17": {"rank": 30, "pct": -0.04, "amt_yi": 3746.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-18": {"rank": 56, "pct": -0.99, "amt_yi": 3552.3, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-21": {"rank": 27, "pct": 1.6, "amt_yi": 3496.7, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-22": {"rank": 44, "pct": -1.57, "amt_yi": 3940.5, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-23": {"rank": 84, "pct": -1.96, "amt_yi": 3486.6, "top_stock": "兴齐眼药", "top_stock_pct": 13.23}}, "matched_holdings": [], "avg_rank": 30.4, "latest_rank": 84, "top15_days": 5}, {"board_code": "BK1664", "board_name": "中盘股", "cells": {"2026-11-26": {"rank": 45, "pct": -0.44, "amt_yi": 2335.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-11-27": {"rank": 3, "pct": 7.65, "amt_yi": 3732.9, "top_stock": "", "top_stock_pct": 0.0}, "2026-11-30": {"rank": 7, "pct": 3.91, "amt_yi": 4781.5, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-01": {"rank": 18, "pct": -0.87, "amt_yi": 3959.8, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-02": {"rank": 17, "pct": 0.96, "amt_yi": 3836.6, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-03": {"rank": 24, "pct": 0.44, "amt_yi": 3654.5, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-04": {"rank": 23, "pct": -2.88, "amt_yi": 4588.5, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-07": {"rank": 38, "pct": -1.05, "amt_yi": 3544.3, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-08": {"rank": 29, "pct": 2.58, "amt_yi": 3423.7, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-09": {"rank": 18, "pct": -0.7, "amt_yi": 3046.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-10": {"rank": 41, "pct": 1.13, "amt_yi": 3766.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-11": {"rank": 54, "pct": -0.84, "amt_yi": 3791.4, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-14": {"rank": 37, "pct": 0.65, "amt_yi": 3174.6, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-15": {"rank": 3, "pct": 0.38, "amt_yi": 2787.5, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-16": {"rank": 5, "pct": -0.04, "amt_yi": 3017.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-17": {"rank": 48, "pct": -0.24, "amt_yi": 2763.7, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-18": {"rank": 58, "pct": -0.99, "amt_yi": 2616.1, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-21": {"rank": 35, "pct": 1.39, "amt_yi": 2726.4, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-22": {"rank": 47, "pct": -1.6, "amt_yi": 2930.9, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-23": {"rank": 81, "pct": -1.93, "amt_yi": 2605.9, "top_stock": "超纯应材", "top_stock_pct": 8.33}}, "matched_holdings": [], "avg_rank": 31.6, "latest_rank": 81, "top15_days": 4}, {"board_code": "BK0590", "board_name": "西部大开发", "cells": {"2026-11-26": {"rank": 33, "pct": -0.3, "amt_yi": 1419.6, "top_stock": "", "top_stock_pct": 0.0}, "2026-11-27": {"rank": 26, "pct": 5.94, "amt_yi": 2080.9, "top_stock": "", "top_stock_pct": 0.0}, "2026-11-30": {"rank": 28, "pct": 2.92, "amt_yi": 2292.6, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-01": {"rank": 15, "pct": -0.66, "amt_yi": 1931.2, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-02": {"rank": 16, "pct": 1.07, "amt_yi": 1851.5, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-03": {"rank": 16, "pct": 0.71, "amt_yi": 1692.3, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-04": {"rank": 47, "pct": -3.62, "amt_yi": 2082.5, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-07": {"rank": 45, "pct": -1.09, "amt_yi": 1764.4, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-08": {"rank": 5, "pct": 3.37, "amt_yi": 1730.2, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-09": {"rank": 59, "pct": -1.46, "amt_yi": 1467.4, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-10": {"rank": 6, "pct": 1.6, "amt_yi": 1698.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-11": {"rank": 12, "pct": 0.24, "amt_yi": 1854.2, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-14": {"rank": 14, "pct": 0.88, "amt_yi": 1671.5, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-15": {"rank": 45, "pct": -0.67, "amt_yi": 1490.6, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-16": {"rank": 48, "pct": -1.0, "amt_yi": 1454.9, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-17": {"rank": 17, "pct": 0.14, "amt_yi": 1320.2, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-18": {"rank": 9, "pct": -0.15, "amt_yi": 1454.5, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-21": {"rank": 24, "pct": 1.73, "amt_yi": 1481.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-22": {"rank": 25, "pct": -1.25, "amt_yi": 1558.6, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-23": {"rank": 143, "pct": -2.11, "amt_yi": 1463.9, "top_stock": "长江材料", "top_stock_pct": 10.01}}, "matched_holdings": [], "avg_rank": 31.6, "latest_rank": 143, "top15_days": 6}, {"board_code": "BK1662", "board_name": "权重股", "cells": {"2026-11-26": {"rank": 4, "pct": 0.29, "amt_yi": 1828.5, "top_stock": "", "top_stock_pct": 0.0}, "2026-11-27": {"rank": 35, "pct": 4.82, "amt_yi": 2992.8, "top_stock": "", "top_stock_pct": 0.0}, "2026-11-30": {"rank": 52, "pct": 1.18, "amt_yi": 3318.3, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-01": {"rank": 46, "pct": -1.26, "amt_yi": 2248.5, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-02": {"rank": 53, "pct": 0.04, "amt_yi": 2131.8, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-03": {"rank": 58, "pct": -0.67, "amt_yi": 1609.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-04": {"rank": 2, "pct": -1.07, "amt_yi": 2445.7, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-07": {"rank": 24, "pct": -0.53, "amt_yi": 1963.8, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-08": {"rank": 62, "pct": 0.3, "amt_yi": 1813.2, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-09": {"rank": 4, "pct": -0.17, "amt_yi": 1739.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-10": {"rank": 62, "pct": 0.26, "amt_yi": 2048.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-11": {"rank": 62, "pct": -1.03, "amt_yi": 2220.2, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-14": {"rank": 61, "pct": -0.06, "amt_yi": 1562.3, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-15": {"rank": 21, "pct": -0.22, "amt_yi": 1450.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-16": {"rank": 1, "pct": 0.14, "amt_yi": 1645.9, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-17": {"rank": 24, "pct": 0.01, "amt_yi": 1611.2, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-18": {"rank": 1, "pct": 0.5, "amt_yi": 1566.5, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-21": {"rank": 62, "pct": -0.65, "amt_yi": 1340.4, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-22": {"rank": 6, "pct": -0.8, "amt_yi": 1597.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-23": {"rank": 1, "pct": -0.22, "amt_yi": 1558.9, "top_stock": "中国人保", "top_stock_pct": 2.84}}, "matched_holdings": [], "avg_rank": 32.0, "latest_rank": 1, "top15_days": 7}, {"board_code": "BK1673", "board_name": "破增发价股", "cells": {"2026-11-26": {"rank": 50, "pct": -0.56, "amt_yi": 2216.4, "top_stock": "", "top_stock_pct": 0.0}, "2026-11-27": {"rank": 14, "pct": 6.29, "amt_yi": 3359.8, "top_stock": "", "top_stock_pct": 0.0}, "2026-11-30": {"rank": 27, "pct": 2.91, "amt_yi": 3426.3, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-01": {"rank": 29, "pct": -0.96, "amt_yi": 2505.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-02": {"rank": 14, "pct": 1.0, "amt_yi": 2555.6, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-03": {"rank": 5, "pct": 0.95, "amt_yi": 2324.4, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-04": {"rank": 48, "pct": -3.69, "amt_yi": 2806.9, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-07": {"rank": 36, "pct": -0.99, "amt_yi": 2270.9, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-08": {"rank": 6, "pct": 3.32, "amt_yi": 2334.3, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-09": {"rank": 53, "pct": -1.26, "amt_yi": 1979.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-10": {"rank": 9, "pct": 1.54, "amt_yi": 2392.8, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-11": {"rank": 5, "pct": 0.35, "amt_yi": 2542.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-14": {"rank": 19, "pct": 0.84, "amt_yi": 2415.9, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-15": {"rank": 39, "pct": -0.64, "amt_yi": 2062.6, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-16": {"rank": 33, "pct": -0.77, "amt_yi": 2086.2, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-17": {"rank": 21, "pct": 0.04, "amt_yi": 1925.3, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-18": {"rank": 32, "pct": -0.46, "amt_yi": 1982.5, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-21": {"rank": 8, "pct": 2.18, "amt_yi": 2249.6, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-22": {"rank": 40, "pct": -1.45, "amt_yi": 2132.4, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-23": {"rank": 159, "pct": -2.18, "amt_yi": 1952.8, "top_stock": "德豪润达", "top_stock_pct": 10.1}}, "matched_holdings": [], "avg_rank": 32.4, "latest_rank": 159, "top15_days": 7}, {"board_code": "BK1639", "board_name": "周期股", "cells": {"2026-11-26": {"rank": 23, "pct": -0.23, "amt_yi": 1304.5, "top_stock": "", "top_stock_pct": 0.0}, "2026-11-27": {"rank": 42, "pct": 4.4, "amt_yi": 2080.7, "top_stock": "", "top_stock_pct": 0.0}, "2026-11-30": {"rank": 47, "pct": 1.68, "amt_yi": 2283.9, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-01": {"rank": 2, "pct": -0.22, "amt_yi": 1749.4, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-02": {"rank": 62, "pct": -0.63, "amt_yi": 1650.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-03": {"rank": 52, "pct": -0.15, "amt_yi": 1240.1, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-04": {"rank": 21, "pct": -2.5, "amt_yi": 1680.1, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-07": {"rank": 15, "pct": 0.06, "amt_yi": 1291.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-08": {"rank": 54, "pct": 1.08, "amt_yi": 1211.3, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-09": {"rank": 20, "pct": -0.57, "amt_yi": 1025.5, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-10": {"rank": 61, "pct": 0.64, "amt_yi": 1266.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-11": {"rank": 50, "pct": -0.58, "amt_yi": 1321.8, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-14": {"rank": 35, "pct": 0.71, "amt_yi": 1218.3, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-15": {"rank": 31, "pct": -0.26, "amt_yi": 1076.9, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-16": {"rank": 3, "pct": 0.17, "amt_yi": 1153.8, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-17": {"rank": 7, "pct": 0.28, "amt_yi": 1201.8, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-18": {"rank": 29, "pct": -0.42, "amt_yi": 1129.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-21": {"rank": 51, "pct": 0.56, "amt_yi": 996.5, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-22": {"rank": 21, "pct": -1.07, "amt_yi": 1170.9, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-23": {"rank": 28, "pct": -1.24, "amt_yi": 1154.6, "top_stock": "中国人保", "top_stock_pct": 2.84}}, "matched_holdings": ["招商蛇口(001979)"], "avg_rank": 32.7, "latest_rank": 28, "top15_days": 4}, {"board_code": "BK1648", "board_name": "电池技术", "cells": {"2026-11-26": {"rank": 46, "pct": -0.44, "amt_yi": 1518.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-11-27": {"rank": 7, "pct": 7.9, "amt_yi": 2220.8, "top_stock": "", "top_stock_pct": 0.0}, "2026-11-30": {"rank": 5, "pct": 4.07, "amt_yi": 2635.9, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-01": {"rank": 10, "pct": -0.65, "amt_yi": 2255.7, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-02": {"rank": 26, "pct": 0.95, "amt_yi": 2181.6, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-03": {"rank": 2, "pct": 1.2, "amt_yi": 1984.7, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-04": {"rank": 60, "pct": -5.05, "amt_yi": 2399.3, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-07": {"rank": 65, "pct": -2.09, "amt_yi": 1741.8, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-08": {"rank": 3, "pct": 3.51, "amt_yi": 1662.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-09": {"rank": 40, "pct": -1.08, "amt_yi": 1450.8, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-10": {"rank": 22, "pct": 1.38, "amt_yi": 1827.8, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-11": {"rank": 27, "pct": -0.07, "amt_yi": 1744.5, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-14": {"rank": 5, "pct": 0.96, "amt_yi": 1619.6, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-15": {"rank": 2, "pct": 0.42, "amt_yi": 1535.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-16": {"rank": 6, "pct": 0.0, "amt_yi": 1590.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-17": {"rank": 19, "pct": 0.12, "amt_yi": 1494.1, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-18": {"rank": 64, "pct": -1.03, "amt_yi": 1519.7, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-21": {"rank": 15, "pct": 2.05, "amt_yi": 1473.5, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-22": {"rank": 32, "pct": -1.4, "amt_yi": 1663.3, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-23": {"rank": 198, "pct": -2.34, "amt_yi": 1462.2, "top_stock": "华亚智能", "top_stock_pct": 9.99}}, "matched_holdings": [], "avg_rank": 32.7, "latest_rank": 198, "top15_days": 9}, {"board_code": "BK1643", "board_name": "小盘股", "cells": {"2026-11-26": {"rank": 39, "pct": -0.35, "amt_yi": 2447.6, "top_stock": "", "top_stock_pct": 0.0}, "2026-11-27": {"rank": 8, "pct": 7.53, "amt_yi": 3660.9, "top_stock": "", "top_stock_pct": 0.0}, "2026-11-30": {"rank": 10, "pct": 3.91, "amt_yi": 4133.4, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-01": {"rank": 35, "pct": -1.09, "amt_yi": 3744.1, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-02": {"rank": 9, "pct": 1.14, "amt_yi": 3602.7, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-03": {"rank": 21, "pct": 0.5, "amt_yi": 3310.7, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-04": {"rank": 43, "pct": -3.52, "amt_yi": 3877.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-07": {"rank": 46, "pct": -1.17, "amt_yi": 3012.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-08": {"rank": 7, "pct": 3.27, "amt_yi": 3129.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-09": {"rank": 24, "pct": -0.78, "amt_yi": 2800.2, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-10": {"rank": 39, "pct": 1.19, "amt_yi": 3259.3, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-11": {"rank": 33, "pct": -0.29, "amt_yi": 3246.2, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-14": {"rank": 30, "pct": 0.7, "amt_yi": 2960.2, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-15": {"rank": 5, "pct": 0.22, "amt_yi": 2837.6, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-16": {"rank": 11, "pct": -0.26, "amt_yi": 2827.2, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-17": {"rank": 29, "pct": -0.03, "amt_yi": 2677.5, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-18": {"rank": 60, "pct": -1.02, "amt_yi": 2776.8, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-21": {"rank": 9, "pct": 2.11, "amt_yi": 2973.1, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-22": {"rank": 51, "pct": -1.74, "amt_yi": 2969.1, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-23": {"rank": 162, "pct": -2.22, "amt_yi": 2629.6, "top_stock": "嘉美包装", "top_stock_pct": 10.03}}, "matched_holdings": [], "avg_rank": 33.5, "latest_rank": 162, "top15_days": 7}, {"board_code": "BK0830", "board_name": "区块链", "cells": {"2026-11-26": {"rank": 47, "pct": -0.41, "amt_yi": 961.7, "top_stock": "", "top_stock_pct": 0.0}, "2026-11-27": {"rank": 4, "pct": 8.43, "amt_yi": 1564.8, "top_stock": "", "top_stock_pct": 0.0}, "2026-11-30": {"rank": 18, "pct": 3.71, "amt_yi": 1752.6, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-01": {"rank": 61, "pct": -1.8, "amt_yi": 1450.9, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-02": {"rank": 4, "pct": 2.9, "amt_yi": 1442.3, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-03": {"rank": 1, "pct": 2.01, "amt_yi": 1536.1, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-04": {"rank": 18, "pct": -2.32, "amt_yi": 2011.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-07": {"rank": 56, "pct": -1.38, "amt_yi": 1728.9, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-08": {"rank": 39, "pct": 2.42, "amt_yi": 1623.5, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-09": {"rank": 9, "pct": -0.5, "amt_yi": 1593.9, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-10": {"rank": 19, "pct": 1.41, "amt_yi": 1775.5, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-11": {"rank": 61, "pct": -0.85, "amt_yi": 1744.7, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-14": {"rank": 59, "pct": 0.06, "amt_yi": 1473.2, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-15": {"rank": 53, "pct": -1.8, "amt_yi": 1246.7, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-16": {"rank": 21, "pct": -0.35, "amt_yi": 1213.6, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-17": {"rank": 1, "pct": 0.93, "amt_yi": 1289.7, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-18": {"rank": 49, "pct": -0.81, "amt_yi": 1221.8, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-21": {"rank": 1, "pct": 4.24, "amt_yi": 1458.6, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-22": {"rank": 63, "pct": -2.34, "amt_yi": 1503.2, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-23": {"rank": 108, "pct": -2.0, "amt_yi": 1341.1, "top_stock": "恒宝股份", "top_stock_pct": 10.01}}, "matched_holdings": [], "avg_rank": 34.6, "latest_rank": 108, "top15_days": 6}, {"board_code": "BK1071", "board_name": "跨境支付", "cells": {"2026-11-26": {"rank": 24, "pct": 0.26, "amt_yi": 317.3, "top_stock": "", "top_stock_pct": 0.0}, "2026-11-27": {"rank": 15, "pct": 8.7, "amt_yi": 509.9, "top_stock": "", "top_stock_pct": 0.0}, "2026-11-30": {"rank": 20, "pct": 4.51, "amt_yi": 633.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-01": {"rank": 62, "pct": -1.23, "amt_yi": 521.8, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-02": {"rank": 7, "pct": 3.54, "amt_yi": 524.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-03": {"rank": 7, "pct": 3.31, "amt_yi": 564.9, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-04": {"rank": 6, "pct": -0.39, "amt_yi": 745.3, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-07": {"rank": 61, "pct": -1.06, "amt_yi": 628.8, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-08": {"rank": 70, "pct": 0.87, "amt_yi": 617.3, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-09": {"rank": 6, "pct": 0.67, "amt_yi": 590.4, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-10": {"rank": 28, "pct": 1.6, "amt_yi": 617.5, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-11": {"rank": 74, "pct": -1.37, "amt_yi": 611.9, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-14": {"rank": 76, "pct": -0.41, "amt_yi": 552.8, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-15": {"rank": 75, "pct": -3.09, "amt_yi": 427.6, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-16": {"rank": 20, "pct": 0.06, "amt_yi": 404.3, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-17": {"rank": 9, "pct": 1.25, "amt_yi": 455.5, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-18": {"rank": 41, "pct": -0.29, "amt_yi": 458.7, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-21": {"rank": 5, "pct": 5.48, "amt_yi": 500.7, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-22": {"rank": 76, "pct": -2.22, "amt_yi": 548.5, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-23": {"rank": 14, "pct": -0.74, "amt_yi": 519.8, "top_stock": "东方嘉盛", "top_stock_pct": 9.99}}, "matched_holdings": [], "avg_rank": 34.8, "latest_rank": 14, "top15_days": 8}, {"board_code": "BK0637", "board_name": "互联网金融", "cells": {"2026-11-26": {"rank": 26, "pct": -0.21, "amt_yi": 732.3, "top_stock": "", "top_stock_pct": 0.0}, "2026-11-27": {"rank": 25, "pct": 6.43, "amt_yi": 1327.9, "top_stock": "", "top_stock_pct": 0.0}, "2026-11-30": {"rank": 48, "pct": 1.93, "amt_yi": 1427.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-01": {"rank": 54, "pct": -1.26, "amt_yi": 1029.5, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-02": {"rank": 15, "pct": 1.28, "amt_yi": 990.9, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-03": {"rank": 9, "pct": 0.98, "amt_yi": 937.6, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-04": {"rank": 16, "pct": -1.75, "amt_yi": 1229.7, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-07": {"rank": 41, "pct": -0.75, "amt_yi": 987.9, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-08": {"rank": 52, "pct": 1.56, "amt_yi": 999.5, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-09": {"rank": 32, "pct": -0.74, "amt_yi": 926.9, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-10": {"rank": 44, "pct": 1.22, "amt_yi": 1001.9, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-11": {"rank": 65, "pct": -0.78, "amt_yi": 1145.1, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-14": {"rank": 66, "pct": 0.09, "amt_yi": 952.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-15": {"rank": 60, "pct": -1.17, "amt_yi": 747.3, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-16": {"rank": 28, "pct": -0.43, "amt_yi": 717.4, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-17": {"rank": 18, "pct": 0.25, "amt_yi": 736.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-18": {"rank": 40, "pct": -0.43, "amt_yi": 741.2, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-21": {"rank": 11, "pct": 2.52, "amt_yi": 825.4, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-22": {"rank": 30, "pct": -1.17, "amt_yi": 846.8, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-23": {"rank": 18, "pct": -1.04, "amt_yi": 855.6, "top_stock": "恒宝股份", "top_stock_pct": 10.01}}, "matched_holdings": [], "avg_rank": 34.9, "latest_rank": 18, "top15_days": 3}, {"board_code": "BK0506", "board_name": "创投", "cells": {"2026-11-26": {"rank": 36, "pct": -0.24, "amt_yi": 940.4, "top_stock": "", "top_stock_pct": 0.0}, "2026-11-27": {"rank": 31, "pct": 6.21, "amt_yi": 1326.6, "top_stock": "", "top_stock_pct": 0.0}, "2026-11-30": {"rank": 33, "pct": 3.1, "amt_yi": 1523.5, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-01": {"rank": 39, "pct": -1.03, "amt_yi": 1377.9, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-02": {"rank": 13, "pct": 1.18, "amt_yi": 1375.5, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-03": {"rank": 29, "pct": 0.53, "amt_yi": 1347.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-04": {"rank": 37, "pct": -3.17, "amt_yi": 1735.9, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-07": {"rank": 53, "pct": -1.13, "amt_yi": 1297.3, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-08": {"rank": 17, "pct": 3.11, "amt_yi": 1250.5, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-09": {"rank": 52, "pct": -1.11, "amt_yi": 1172.9, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-10": {"rank": 31, "pct": 1.36, "amt_yi": 1284.2, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-11": {"rank": 13, "pct": 0.28, "amt_yi": 1329.5, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-14": {"rank": 29, "pct": 0.79, "amt_yi": 1151.9, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-15": {"rank": 49, "pct": -0.82, "amt_yi": 1027.5, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-16": {"rank": 26, "pct": -0.56, "amt_yi": 1051.5, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-17": {"rank": 47, "pct": -0.1, "amt_yi": 1069.6, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-18": {"rank": 38, "pct": -0.45, "amt_yi": 1022.6, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-21": {"rank": 10, "pct": 2.37, "amt_yi": 1052.6, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-22": {"rank": 58, "pct": -1.66, "amt_yi": 1146.4, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-23": {"rank": 73, "pct": -1.83, "amt_yi": 1021.0, "top_stock": "粤宏远Ａ", "top_stock_pct": 9.93}}, "matched_holdings": [], "avg_rank": 35.7, "latest_rank": 73, "top15_days": 3}, {"board_code": "BK1674", "board_name": "近期新高", "cells": {"2026-11-26": {"rank": 11, "pct": 1.3, "amt_yi": 409.3, "top_stock": "", "top_stock_pct": 0.0}, "2026-11-27": {"rank": 69, "pct": 1.88, "amt_yi": 552.9, "top_stock": "", "top_stock_pct": 0.0}, "2026-11-30": {"rank": 17, "pct": 4.89, "amt_yi": 697.1, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-01": {"rank": 69, "pct": -3.17, "amt_yi": 1116.5, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-02": {"rank": 18, "pct": 1.49, "amt_yi": 645.9, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-03": {"rank": 68, "pct": -0.39, "amt_yi": 925.1, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-04": {"rank": 1, "pct": 0.08, "amt_yi": 1030.1, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-07": {"rank": 17, "pct": 0.09, "amt_yi": 968.9, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-08": {"rank": 73, "pct": 0.51, "amt_yi": 799.6, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-09": {"rank": 30, "pct": -0.77, "amt_yi": 1102.3, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-10": {"rank": 27, "pct": 1.44, "amt_yi": 894.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-11": {"rank": 17, "pct": 0.29, "amt_yi": 1053.1, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-14": {"rank": 6, "pct": 1.16, "amt_yi": 765.5, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-15": {"rank": 32, "pct": -0.22, "amt_yi": 811.1, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-16": {"rank": 63, "pct": -1.28, "amt_yi": 646.2, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-17": {"rank": 25, "pct": 0.59, "amt_yi": 308.4, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-18": {"rank": 75, "pct": -2.22, "amt_yi": 577.3, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-21": {"rank": 22, "pct": 2.53, "amt_yi": 452.3, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-22": {"rank": 70, "pct": -1.79, "amt_yi": 710.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-23": {"rank": 11, "pct": -0.84, "amt_yi": 684.4, "top_stock": "粤宏远Ａ", "top_stock_pct": 9.93}}, "matched_holdings": ["维宏股份(300508)", "金财互联(002530)", "秦川机床(000837)", "浙海德曼(688577)", "田中精机(300461)", "恒而达(300946)", "天创股份(603608)"], "avg_rank": 36.0, "latest_rank": 11, "top15_days": 4}, {"board_code": "BK0665", "board_name": "电商概念", "cells": {"2026-11-26": {"rank": 59, "pct": -0.59, "amt_yi": 739.9, "top_stock": "", "top_stock_pct": 0.0}, "2026-11-27": {"rank": 40, "pct": 5.03, "amt_yi": 1014.6, "top_stock": "", "top_stock_pct": 0.0}, "2026-11-30": {"rank": 44, "pct": 2.77, "amt_yi": 1095.2, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-01": {"rank": 58, "pct": -1.45, "amt_yi": 905.6, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-02": {"rank": 20, "pct": 1.14, "amt_yi": 937.7, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-03": {"rank": 40, "pct": 0.43, "amt_yi": 858.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-04": {"rank": 44, "pct": -3.17, "amt_yi": 1012.2, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-07": {"rank": 3, "pct": 0.52, "amt_yi": 949.7, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-08": {"rank": 11, "pct": 3.34, "amt_yi": 928.4, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-09": {"rank": 68, "pct": -1.79, "amt_yi": 804.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-10": {"rank": 3, "pct": 2.32, "amt_yi": 915.5, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-11": {"rank": 1, "pct": 1.41, "amt_yi": 1075.1, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-14": {"rank": 52, "pct": 0.41, "amt_yi": 967.6, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-15": {"rank": 57, "pct": -1.17, "amt_yi": 807.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-16": {"rank": 61, "pct": -1.53, "amt_yi": 750.2, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-17": {"rank": 34, "pct": 0.06, "amt_yi": 646.7, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-18": {"rank": 24, "pct": -0.24, "amt_yi": 709.5, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-21": {"rank": 31, "pct": 1.86, "amt_yi": 784.9, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-22": {"rank": 23, "pct": -1.02, "amt_yi": 819.8, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-23": {"rank": 47, "pct": -1.63, "amt_yi": 742.7, "top_stock": "德豪润达", "top_stock_pct": 10.1}}, "matched_holdings": [], "avg_rank": 36.0, "latest_rank": 47, "top15_days": 4}, {"board_code": "BK0574", "board_name": "锂电池概念", "cells": {"2026-11-26": {"rank": 48, "pct": -0.43, "amt_yi": 1234.5, "top_stock": "", "top_stock_pct": 0.0}, "2026-11-27": {"rank": 5, "pct": 8.09, "amt_yi": 1777.7, "top_stock": "", "top_stock_pct": 0.0}, "2026-11-30": {"rank": 9, "pct": 4.16, "amt_yi": 2099.2, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-01": {"rank": 11, "pct": -0.55, "amt_yi": 1832.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-02": {"rank": 28, "pct": 0.91, "amt_yi": 1831.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-03": {"rank": 3, "pct": 1.23, "amt_yi": 1640.9, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-04": {"rank": 61, "pct": -4.99, "amt_yi": 1931.8, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-07": {"rank": 70, "pct": -2.16, "amt_yi": 1429.2, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-08": {"rank": 2, "pct": 3.56, "amt_yi": 1340.9, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-09": {"rank": 50, "pct": -1.1, "amt_yi": 1198.1, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-10": {"rank": 21, "pct": 1.42, "amt_yi": 1499.7, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-11": {"rank": 32, "pct": -0.1, "amt_yi": 1407.9, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-14": {"rank": 31, "pct": 0.78, "amt_yi": 1305.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-15": {"rank": 1, "pct": 0.58, "amt_yi": 1216.3, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-16": {"rank": 8, "pct": 0.07, "amt_yi": 1258.9, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-17": {"rank": 20, "pct": 0.16, "amt_yi": 1152.7, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-18": {"rank": 63, "pct": -0.97, "amt_yi": 1198.2, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-21": {"rank": 19, "pct": 1.98, "amt_yi": 1167.5, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-22": {"rank": 45, "pct": -1.44, "amt_yi": 1335.3, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-23": {"rank": 204, "pct": -2.35, "amt_yi": 1175.2, "top_stock": "西陇科学", "top_stock_pct": 10.0}}, "matched_holdings": [], "avg_rank": 36.5, "latest_rank": 204, "top15_days": 7}, {"board_code": "BK1676", "board_name": "百日新高", "cells": {"2026-11-26": {"rank": 12, "pct": 1.17, "amt_yi": 440.4, "top_stock": "", "top_stock_pct": 0.0}, "2026-11-27": {"rank": 67, "pct": 1.91, "amt_yi": 553.5, "top_stock": "", "top_stock_pct": 0.0}, "2026-11-30": {"rank": 16, "pct": 5.45, "amt_yi": 563.8, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-01": {"rank": 72, "pct": -3.68, "amt_yi": 861.9, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-02": {"rank": 10, "pct": 2.15, "amt_yi": 697.5, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-03": {"rank": 57, "pct": 0.0, "amt_yi": 667.2, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-04": {"rank": 5, "pct": -0.43, "amt_yi": 783.1, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-07": {"rank": 26, "pct": -0.32, "amt_yi": 725.1, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-08": {"rank": 74, "pct": 0.59, "amt_yi": 736.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-09": {"rank": 22, "pct": -0.63, "amt_yi": 1055.4, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-10": {"rank": 45, "pct": 1.24, "amt_yi": 812.3, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-11": {"rank": 29, "pct": 0.17, "amt_yi": 865.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-14": {"rank": 25, "pct": 0.89, "amt_yi": 681.5, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-15": {"rank": 27, "pct": -0.11, "amt_yi": 790.3, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-16": {"rank": 56, "pct": -1.15, "amt_yi": 710.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-17": {"rank": 26, "pct": 0.4, "amt_yi": 357.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-18": {"rank": 74, "pct": -2.26, "amt_yi": 673.6, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-21": {"rank": 16, "pct": 3.32, "amt_yi": 485.1, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-22": {"rank": 61, "pct": -1.55, "amt_yi": 588.8, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-23": {"rank": 13, "pct": -0.91, "amt_yi": 618.5, "top_stock": "粤宏远Ａ", "top_stock_pct": 9.93}}, "matched_holdings": ["维宏股份(300508)", "秦川机床(000837)", "浙海德曼(688577)", "田中精机(300461)", "恒而达(300946)", "中重科技(603135)", "天创股份(603608)"], "avg_rank": 36.6, "latest_rank": 13, "top15_days": 4}, {"board_code": "BK1666", "board_name": "大盘价值", "cells": {"2026-11-26": {"rank": 15, "pct": 0.53, "amt_yi": 444.9, "top_stock": "", "top_stock_pct": 0.0}, "2026-11-27": {"rank": 66, "pct": 1.22, "amt_yi": 659.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-11-30": {"rank": 74, "pct": -0.01, "amt_yi": 829.4, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-01": {"rank": 5, "pct": 0.28, "amt_yi": 749.4, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-02": {"rank": 71, "pct": -0.5, "amt_yi": 624.2, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-03": {"rank": 66, "pct": -0.05, "amt_yi": 549.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-04": {"rank": 14, "pct": -1.11, "amt_yi": 828.7, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-07": {"rank": 8, "pct": 1.03, "amt_yi": 536.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-08": {"rank": 77, "pct": 0.8, "amt_yi": 534.9, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-09": {"rank": 8, "pct": 0.0, "amt_yi": 636.6, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-10": {"rank": 74, "pct": 0.22, "amt_yi": 669.5, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-11": {"rank": 56, "pct": -0.51, "amt_yi": 866.8, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-14": {"rank": 32, "pct": 0.86, "amt_yi": 733.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-15": {"rank": 43, "pct": -0.39, "amt_yi": 585.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-16": {"rank": 25, "pct": -0.28, "amt_yi": 521.8, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-17": {"rank": 44, "pct": -0.01, "amt_yi": 508.8, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-18": {"rank": 6, "pct": 0.24, "amt_yi": 524.3, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-21": {"rank": 72, "pct": -0.13, "amt_yi": 498.3, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-22": {"rank": 3, "pct": 0.73, "amt_yi": 562.5, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-23": {"rank": 2, "pct": 0.25, "amt_yi": 590.2, "top_stock": "徐工机械", "top_stock_pct": 3.13}}, "matched_holdings": ["招商蛇口(001979)"], "avg_rank": 38.0, "latest_rank": 2, "top15_days": 8}, {"board_code": "BK1139", "board_name": "中特估", "cells": {"2026-11-26": {"rank": 21, "pct": 0.14, "amt_yi": 547.1, "top_stock": "", "top_stock_pct": 0.0}, "2026-11-27": {"rank": 62, "pct": 2.19, "amt_yi": 784.2, "top_stock": "", "top_stock_pct": 0.0}, "2026-11-30": {"rank": 68, "pct": 0.73, "amt_yi": 907.4, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-01": {"rank": 13, "pct": 0.07, "amt_yi": 653.7, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-02": {"rank": 58, "pct": 0.28, "amt_yi": 635.5, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-03": {"rank": 62, "pct": 0.12, "amt_yi": 538.5, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-04": {"rank": 13, "pct": -0.85, "amt_yi": 711.5, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-07": {"rank": 22, "pct": 0.19, "amt_yi": 682.5, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-08": {"rank": 71, "pct": 0.83, "amt_yi": 648.8, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-09": {"rank": 7, "pct": 0.12, "amt_yi": 645.8, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-10": {"rank": 75, "pct": 0.04, "amt_yi": 677.2, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-11": {"rank": 53, "pct": -0.31, "amt_yi": 826.3, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-14": {"rank": 22, "pct": 0.9, "amt_yi": 727.9, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-15": {"rank": 48, "pct": -0.41, "amt_yi": 528.9, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-16": {"rank": 53, "pct": -0.72, "amt_yi": 481.5, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-17": {"rank": 57, "pct": -0.14, "amt_yi": 507.6, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-18": {"rank": 12, "pct": 0.2, "amt_yi": 489.7, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-21": {"rank": 61, "pct": 0.52, "amt_yi": 553.3, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-22": {"rank": 5, "pct": -0.03, "amt_yi": 573.1, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-23": {"rank": 6, "pct": -0.24, "amt_yi": 560.6, "top_stock": "太极股份", "top_stock_pct": 7.56}}, "matched_holdings": [], "avg_rank": 39.5, "latest_rank": 6, "top15_days": 6}, {"board_code": "BK1641", "board_name": "红利股", "cells": {"2026-11-26": {"rank": 13, "pct": 0.7, "amt_yi": 453.4, "top_stock": "", "top_stock_pct": 0.0}, "2026-11-27": {"rank": 72, "pct": 0.64, "amt_yi": 632.4, "top_stock": "", "top_stock_pct": 0.0}, "2026-11-30": {"rank": 75, "pct": 0.01, "amt_yi": 718.4, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-01": {"rank": 16, "pct": 0.23, "amt_yi": 536.4, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-02": {"rank": 77, "pct": -0.55, "amt_yi": 430.8, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-03": {"rank": 73, "pct": 0.06, "amt_yi": 377.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-04": {"rank": 15, "pct": -0.8, "amt_yi": 521.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-07": {"rank": 9, "pct": 1.17, "amt_yi": 454.3, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-08": {"rank": 75, "pct": 0.96, "amt_yi": 476.8, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-09": {"rank": 39, "pct": -0.71, "amt_yi": 486.5, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-10": {"rank": 76, "pct": 0.56, "amt_yi": 485.5, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-11": {"rank": 23, "pct": 0.44, "amt_yi": 689.5, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-14": {"rank": 17, "pct": 1.12, "amt_yi": 621.9, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-15": {"rank": 15, "pct": 0.31, "amt_yi": 492.2, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-16": {"rank": 49, "pct": -0.62, "amt_yi": 440.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-17": {"rank": 76, "pct": -0.72, "amt_yi": 426.9, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-18": {"rank": 7, "pct": 0.44, "amt_yi": 421.3, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-21": {"rank": 75, "pct": -0.29, "amt_yi": 420.4, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-22": {"rank": 9, "pct": 0.3, "amt_yi": 425.4, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-23": {"rank": 3, "pct": 0.27, "amt_yi": 457.0, "top_stock": "广汇能源", "top_stock_pct": 3.47}}, "matched_holdings": [], "avg_rank": 40.7, "latest_rank": 3, "top15_days": 7}, {"board_code": "BK0610", "board_name": "央视50_", "cells": {"2026-11-26": {"rank": 65, "pct": -0.64, "amt_yi": 550.1, "top_stock": "", "top_stock_pct": 0.0}, "2026-11-27": {"rank": 59, "pct": 2.46, "amt_yi": 843.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-11-30": {"rank": 64, "pct": 1.08, "amt_yi": 1003.7, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-01": {"rank": 9, "pct": -0.03, "amt_yi": 769.6, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-02": {"rank": 57, "pct": 0.24, "amt_yi": 688.7, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-03": {"rank": 72, "pct": -0.18, "amt_yi": 539.2, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-04": {"rank": 3, "pct": -0.71, "amt_yi": 844.1, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-07": {"rank": 6, "pct": 0.58, "amt_yi": 700.4, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-08": {"rank": 67, "pct": 0.93, "amt_yi": 603.2, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-09": {"rank": 43, "pct": -0.78, "amt_yi": 551.9, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-10": {"rank": 68, "pct": 0.92, "amt_yi": 605.6, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-11": {"rank": 55, "pct": -0.29, "amt_yi": 756.1, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-14": {"rank": 54, "pct": 0.59, "amt_yi": 585.2, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-15": {"rank": 46, "pct": -0.4, "amt_yi": 555.8, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-16": {"rank": 34, "pct": -0.41, "amt_yi": 506.1, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-17": {"rank": 68, "pct": -0.59, "amt_yi": 524.5, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-18": {"rank": 20, "pct": 0.02, "amt_yi": 494.9, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-21": {"rank": 64, "pct": 0.52, "amt_yi": 481.8, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-22": {"rank": 11, "pct": -0.18, "amt_yi": 529.2, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-23": {"rank": 9, "pct": -0.69, "amt_yi": 523.6, "top_stock": "招商银行", "top_stock_pct": 2.31}}, "matched_holdings": [], "avg_rank": 43.7, "latest_rank": 9, "top15_days": 5}, {"board_code": "BK1640", "board_name": "价值股", "cells": {"2026-11-26": {"rank": 35, "pct": 0.09, "amt_yi": 302.1, "top_stock": "", "top_stock_pct": 0.0}, "2026-11-27": {"rank": 74, "pct": 1.54, "amt_yi": 422.8, "top_stock": "", "top_stock_pct": 0.0}, "2026-11-30": {"rank": 76, "pct": 0.31, "amt_yi": 430.4, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-01": {"rank": 21, "pct": 0.41, "amt_yi": 338.3, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-02": {"rank": 78, "pct": -0.67, "amt_yi": 276.2, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-03": {"rank": 69, "pct": 0.28, "amt_yi": 238.8, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-04": {"rank": 26, "pct": -1.01, "amt_yi": 333.1, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-07": {"rank": 19, "pct": 1.54, "amt_yi": 304.9, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-08": {"rank": 78, "pct": 0.93, "amt_yi": 315.9, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-09": {"rank": 47, "pct": -0.7, "amt_yi": 345.4, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-10": {"rank": 77, "pct": 0.49, "amt_yi": 340.2, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-11": {"rank": 24, "pct": 0.61, "amt_yi": 528.7, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-14": {"rank": 12, "pct": 1.54, "amt_yi": 478.4, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-15": {"rank": 16, "pct": 0.48, "amt_yi": 347.6, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-16": {"rank": 71, "pct": -1.04, "amt_yi": 292.4, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-17": {"rank": 78, "pct": -0.64, "amt_yi": 281.1, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-18": {"rank": 15, "pct": 0.5, "amt_yi": 277.9, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-21": {"rank": 78, "pct": -0.03, "amt_yi": 285.6, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-22": {"rank": 17, "pct": 0.44, "amt_yi": 294.2, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-23": {"rank": 8, "pct": 0.4, "amt_yi": 296.1, "top_stock": "海油工程", "top_stock_pct": 4.23}}, "matched_holdings": [], "avg_rank": 46.0, "latest_rank": 8, "top15_days": 3}, {"board_code": "BK1714", "board_name": "金融地产风格", "cells": {"2026-11-26": {"rank": 56, "pct": -0.45, "amt_yi": 562.7, "top_stock": "", "top_stock_pct": 0.0}, "2026-11-27": {"rank": 55, "pct": 3.14, "amt_yi": 975.6, "top_stock": "", "top_stock_pct": 0.0}, "2026-11-30": {"rank": 70, "pct": 0.21, "amt_yi": 1034.8, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-01": {"rank": 23, "pct": -0.38, "amt_yi": 693.1, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-02": {"rank": 70, "pct": -0.41, "amt_yi": 564.8, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-03": {"rank": 60, "pct": 0.15, "amt_yi": 508.9, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-04": {"rank": 12, "pct": -0.85, "amt_yi": 748.5, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-07": {"rank": 29, "pct": -0.1, "amt_yi": 613.7, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-08": {"rank": 76, "pct": 0.84, "amt_yi": 603.2, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-09": {"rank": 21, "pct": -0.33, "amt_yi": 582.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-10": {"rank": 71, "pct": 0.65, "amt_yi": 602.8, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-11": {"rank": 48, "pct": -0.26, "amt_yi": 752.5, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-14": {"rank": 70, "pct": 0.19, "amt_yi": 614.6, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-15": {"rank": 47, "pct": -0.4, "amt_yi": 500.5, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-16": {"rank": 37, "pct": -0.45, "amt_yi": 462.2, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-17": {"rank": 66, "pct": -0.35, "amt_yi": 466.3, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-18": {"rank": 42, "pct": -0.31, "amt_yi": 484.0, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-21": {"rank": 65, "pct": 0.42, "amt_yi": 468.6, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-22": {"rank": 7, "pct": 0.18, "amt_yi": 495.7, "top_stock": "", "top_stock_pct": 0.0}, "2026-12-23": {"rank": 4, "pct": -0.02, "amt_yi": 556.0, "top_stock": "中国人保", "top_stock_pct": 2.84}}, "matched_holdings": ["招商蛇口(001979)"], "avg_rank": 46.5, "latest_rank": 4, "top15_days": 3}]}, "clusters": [{"title": "中芯聚源等投资米莱芯程", "summary": "【中芯聚源等投资米莱芯程】近日，上海米莱芯程半导体有限公司发生工商变更，新增投资方包括中芯聚源、民银国际、华控基金、正和颢源、创景资本、霜叶创投及浙江英孚控股有限公司。米莱芯程成立于2025年，专注于半导体DUV投影式光刻机及其核心子系统的研发、生产与销售。", "url": "https://finance.eastmoney.com/a/202612233962380450.html", "category": "A股快讯", "topic_tag": "半导体设备/光刻", "impact_level": "", "impact_tag": "", "matched_holdings": ["科创半导ETF"], "independent_sources": 2, "report_count": 3, "delta_1h": 0, "heat_score": 5.4, "heat_badge": "24h 追踪", "is_heating": false, "sources": ["东方财富快讯", "财联社"], "lead_source": "东方财富快讯", "pub_str": "12-23 17:53", "first_seen_str": "12-23 18:03", "latest_pub_ts": 1798019627}, {"title": "三星、SK海力士据报将内存芯片长期供货协议延长至7年 客户锁定供应至2033年", "summary": "【三星、SK海力士据报将内存芯片长期供货协议延长至7年 客户锁定供应至2033年】12月23日，据报道，三星电子和SK海力士已应全球大型科技企业要求，将内存芯片长期供货协议（LTA）期限从最长5年延长至7年，部分客户已将原有协议续约两年。美光科技此前也将长期供货协议期限延长至7年，以应对客户提前锁定内存供应的需求。", "url": "https://finance.eastmoney.com/a/202612233962354012.html", "category": "A股快讯", "topic_tag": "存储/HBM", "impact_level": "", "impact_tag": "", "matched_holdings": ["科创半导ETF"], "independent_sources": 2, "report_count": 2, "delta_1h": 0, "heat_score": 5.1, "heat_badge": "24h 追踪", "is_heating": false, "sources": ["东方财富快讯", "财联社"], "lead_source": "东方财富快讯", "pub_str": "12-23 17:17", "first_seen_str": "12-23 18:03", "latest_pub_ts": 1798017470}, {"title": "【华虹宏力：拟使用75.01亿元募集资金向华力微与华虹宏力上海增资 用于募投项目的建设需要与资金需求】华虹宏力公告，公司拟使用募集资金38.56亿元对全资子公司华力微增资，用于实施“华力微技术升级改造项目”及“华力微特色工艺研发及产业化项目”；拟使用募集资金36.45亿元对全资子公司华虹宏力上海增资，用于满足其日常经营需要。本次公司使用募集资金向全资子公司进行增资，是基于募投项目的建设需要与资金需", "summary": "求，有利于保障项目顺利实施。", "url": "https://finance.sina.cn/7x24/2026-12-23/detail-inkfcieu1609485.d.html", "category": "A股快讯", "topic_tag": "A股快讯", "impact_level": "", "impact_tag": "", "matched_holdings": [], "independent_sources": 3, "report_count": 3, "delta_1h": 0, "heat_score": 5.0, "heat_badge": "全网热点 Δ1h +0", "is_heating": true, "sources": ["东方财富快讯", "新浪财经7x24", "财联社"], "lead_source": "新浪财经7x24", "pub_str": "12-23 17:52", "first_seen_str": "12-23 18:03", "latest_pub_ts": 1798019557}, {"title": "财联社12月23日电，香港交易所信息显示，高盛在MINIMAX-WH股的持股比例于12月18日从5.23%降至4.99%，卖出的平均股价为211.4421港元。", "summary": "", "url": "https://api3.cls.cn/share/article/2570531?os=web&sv=7.7.5&app=CailianpressWeb", "category": "A股快讯", "topic_tag": "A股快讯", "impact_level": "", "impact_tag": "", "matched_holdings": [], "independent_sources": 2, "report_count": 5, "delta_1h": 0, "heat_score": 4.6, "heat_badge": "24h 追踪", "is_heating": false, "sources": ["东方财富快讯", "财联社"], "lead_source": "财联社", "pub_str": "12-23 17:18", "first_seen_str": "12-23 18:03", "latest_pub_ts": 1798017499}, {"title": "无锡首个华为昇腾950DT算力集群上线 已完成DeepSeek、Kimi适配验证", "summary": "【无锡首个华为昇腾950DT算力集群上线 已完成DeepSeek、Kimi适配验证】12月21日，无锡首个搭载昇腾950DT芯片的智能算力集群在梁溪科技城数智经济产业园正式上线。此次上线的智能算力集群，部署华为Atlas 650E算力服务器，单机搭载8颗昇腾950DT芯片，可充分支撑大模型训练、行业智能体开发、长文本处理、AI代码生成等多元高阶场景。", "url": "https://finance.eastmoney.com/a/202612233962377556.html", "category": "A股快讯", "topic_tag": "AI算力/光模块", "impact_level": "", "impact_tag": "", "matched_holdings": [], "independent_sources": 2, "report_count": 3, "delta_1h": 0, "heat_score": 4.4, "heat_badge": "24h 追踪", "is_heating": false, "sources": ["东方财富快讯", "财联社"], "lead_source": "东方财富快讯", "pub_str": "12-23 17:48", "first_seen_str": "12-23 18:03", "latest_pub_ts": 1798019285}, {"title": "汇丰调查：近九成内地受访企业已在贸易环节部署AI 62%选择购买或定制第三方解决方案", "summary": "【汇丰调查：近九成内地受访企业已在贸易环节部署AI 62%选择购买或定制第三方解决方案】财联社12月23日电，汇丰集团今日发布的一项全球贸易前景调查显示，89%的中国内地受访企业已在采购、物流、客服、需求预测及定价等至少一个贸易环节中部署AI。从技术获取方式来看，62%的内地受访企业选择购买或定制第三方AI解决方案。此外，七成内地受访企业认为，AI、数据中心及能源配套等数字基础设施建设将拉动对其产品及服务的需求。 （财联社记者 郭子硕）", "url": "https://api3.cls.cn/share/article/2570558?os=web&sv=7.7.5&app=CailianpressWeb", "category": "A股快讯", "topic_tag": "AI算力/光模块", "impact_level": "", "impact_tag": "", "matched_holdings": [], "independent_sources": 2, "report_count": 3, "delta_1h": 0, "heat_score": 4.4, "heat_badge": "24h 追踪", "is_heating": false, "sources": ["东方财富快讯", "财联社"], "lead_source": "财联社", "pub_str": "12-23 17:40", "first_seen_str": "12-23 18:03", "latest_pub_ts": 1798018831}, {"title": "财联社12月23日电，俄罗斯副总理诺瓦克预计2026年天然气产量为6860亿立方米，液化天然气产量预计为420亿至430亿立方米。", "summary": "", "url": "https://api3.cls.cn/share/article/2570597?os=web&sv=7.7.5&app=CailianpressWeb", "category": "A股快讯", "topic_tag": "A股快讯", "impact_level": "", "impact_tag": "", "matched_holdings": [], "independent_sources": 2, "report_count": 3, "delta_1h": 0, "heat_score": 3.9, "heat_badge": "24h 追踪", "is_heating": false, "sources": ["新浪财经7x24", "财联社"], "lead_source": "财联社", "pub_str": "12-23 18:01", "first_seen_str": "12-23 18:03", "latest_pub_ts": 1798020110}, {"title": "布伦特原油期货跌幅扩大至3%", "summary": "【布伦特原油期货跌幅扩大至3%】财联社12月23日电，WTI原油期货价格跌2.84%，报81.943美元/桶；布伦特原油期货价格跌3.00%，报88.598美元/桶。", "url": "https://api3.cls.cn/share/article/2570567?os=web&sv=7.7.5&app=CailianpressWeb", "category": "A股快讯", "topic_tag": "A股快讯", "impact_level": "", "impact_tag": "", "matched_holdings": [], "independent_sources": 2, "report_count": 3, "delta_1h": 0, "heat_score": 3.9, "heat_badge": "24h 追踪", "is_heating": false, "sources": ["东方财富快讯", "财联社"], "lead_source": "财联社", "pub_str": "12-23 17:34", "first_seen_str": "12-23 18:03", "latest_pub_ts": 1798018450}, {"title": "重庆市委原副书记、市政府原市长胡衡华被“双开”", "summary": "【重庆市委原副书记、市政府原市长胡衡华被“双开”】财联社12月23日电，重庆市委原副书记、市政府原市长胡衡华严重违纪违法被开除党籍和公职。 （央视新闻）", "url": "https://api3.cls.cn/share/article/2570595?os=web&sv=7.7.5&app=CailianpressWeb", "category": "A股快讯", "topic_tag": "A股快讯", "impact_level": "", "impact_tag": "", "matched_holdings": [], "independent_sources": 2, "report_count": 2, "delta_1h": 0, "heat_score": 3.6, "heat_badge": "24h 追踪", "is_heating": false, "sources": ["新浪财经7x24", "财联社"], "lead_source": "财联社", "pub_str": "12-23 18:00", "first_seen_str": "12-23 18:03", "latest_pub_ts": 1798020045}, {"title": "打印与复印机巨头施乐盘前上涨10.4%", "summary": "打印与复印机巨头施乐(Xerox)盘前上涨10.4%，该股此前四个交易日累计上涨超过127%。", "url": "https://finance.eastmoney.com/a/202612233962375568.html", "category": "A股快讯", "topic_tag": "A股快讯", "impact_level": "", "impact_tag": "", "matched_holdings": [], "independent_sources": 2, "report_count": 2, "delta_1h": 0, "heat_score": 3.6, "heat_badge": "24h 追踪", "is_heating": false, "sources": ["东方财富快讯", "财联社"], "lead_source": "东方财富快讯", "pub_str": "12-23 17:48", "first_seen_str": "12-23 18:03", "latest_pub_ts": 1798019330}, {"title": "荷兰法院驳回捷豹路虎针对比亚迪的版权侵权诉讼", "summary": "【荷兰法院驳回捷豹路虎针对比亚迪的版权侵权诉讼】财联社12月23日电，荷兰鹿特丹地方法院当地时间12月22日驳回捷豹路虎针对比亚迪及其欧洲多家子公司提起的版权侵权及不正当竞争诉讼。捷豹路虎认为，比亚迪旗下方程豹Ti7涉嫌抄袭路虎卫士的设计，并要求比亚迪停止在欧盟销售相关车型、发布澄清声明及提供销售数据。 法院认为，此前海牙法院已就Ti7侵犯捷豹路虎欧盟外观设计权作出裁决，禁止比亚迪在欧盟进口、生产及销售该车型，相关禁令已足以保障捷豹路虎目前的权益。此外，法院初步认定，比亚迪在Instagram和YouTube账号发布的Ti7图片不构成版权侵权。法院指出，捷豹路虎并不享有SUV宽体车型的专有权，两款车前脸设计存在明显差异，尤其是头灯：卫士采用圆形头灯，Ti7则采用横向矩形头灯。 法院同时指出，捷豹路虎未能证明比亚", "url": "https://api3.cls.cn/share/article/2570586?os=web&sv=7.7.5&app=CailianpressWeb", "category": "A股快讯", "topic_tag": "A股快讯", "impact_level": "", "impact_tag": "", "matched_holdings": [], "independent_sources": 2, "report_count": 2, "delta_1h": 0, "heat_score": 3.6, "heat_badge": "24h 追踪", "is_heating": false, "sources": ["东方财富快讯", "财联社"], "lead_source": "财联社", "pub_str": "12-23 17:47", "first_seen_str": "12-23 18:03", "latest_pub_ts": 1798019227}, {"title": "产业技术供给持续扩大 《中国科技成果转化年度报告2026》发布", "summary": "【产业技术供给持续扩大 《中国科技成果转化年度报告2026》发布】在12月23日举办的“2026浦江创新论坛-科技成果转化共享汇”上，科技部科技评估中心发布了《中国科技成果转化年度报告2026》。从2025年度情况看，高校院所科技成果转化总体保持活跃，转化规模稳中有升，科技创新与产业创新融合更加紧密。", "url": "https://finance.eastmoney.com/a/202612233962371511.html", "category": "A股快讯", "topic_tag": "A股快讯", "impact_level": "", "impact_tag": "", "matched_holdings": [], "independent_sources": 2, "report_count": 2, "delta_1h": 0, "heat_score": 3.6, "heat_badge": "24h 追踪", "is_heating": false, "sources": ["东方财富快讯", "财联社"], "lead_source": "东方财富快讯", "pub_str": "12-23 17:40", "first_seen_str": "12-23 18:03", "latest_pub_ts": 1798018804}, {"title": "策略师对日元2027年反弹前景尚无共识", "summary": "【策略师对日元2027年反弹前景尚无共识】财联社12月23日电，对于2027年日元压力是会缓解，还是会继续承压，外汇策略师意见不一。40多份预测数据的中值显示，到明年年底，日元将反弹至1美元兑153，目前约为162。分析师给出的预期在145到165不等。", "url": "https://api3.cls.cn/share/article/2570569?os=web&sv=7.7.5&app=CailianpressWeb", "category": "A股快讯", "topic_tag": "A股快讯", "impact_level": "", "impact_tag": "", "matched_holdings": [], "independent_sources": 2, "report_count": 2, "delta_1h": 0, "heat_score": 3.6, "heat_badge": "24h 追踪", "is_heating": false, "sources": ["东方财富快讯", "财联社"], "lead_source": "财联社", "pub_str": "12-23 17:34", "first_seen_str": "12-23 18:03", "latest_pub_ts": 1798018492}, {"title": "荷声科技完成数亿元A1、A2轮融资", "summary": "【荷声科技完成数亿元A1、A2轮融资】近日，杭州荷声科技有限公司完成数亿元A1、A2轮融资，A1轮由启明创投领投，中芯聚源、丹麓资本、水木创投、嘉程资本、拙朴投资跟投；A2轮由吉利资本、德联资本、艾克斯光谷等参投。荷声科技成立于2023年，聚焦片上超声模组与系统研发。", "url": "https://finance.eastmoney.com/a/202612233962371168.html", "category": "A股快讯", "topic_tag": "半导体设备/光刻", "impact_level": "", "impact_tag": "", "matched_holdings": ["科创半导ETF"], "independent_sources": 1, "report_count": 1, "delta_1h": 0, "heat_score": 3.6, "heat_badge": "24h 追踪", "is_heating": false, "sources": ["东方财富快讯"], "lead_source": "东方财富快讯", "pub_str": "12-23 17:33", "first_seen_str": "12-23 18:03", "latest_pub_ts": 1798018387}, {"title": "东诚药业：控股子公司签署双靶点PET示踪剂授权协议", "summary": "【东诚药业：控股子公司签署双靶点PET示踪剂授权协议】财联社12月23日电，东诚药业(002675.SZ)公告称，公司控股子公司蓝纳成就双靶点PET示踪剂项目与Mantle签署授权许可协议，授予其大中华地区以外全球独家开发及商业化权利。蓝纳成将获首付款及近期里程碑款合计1175万美金，最高2.25亿美元里程碑付款及销售提成。", "url": "https://api3.cls.cn/share/article/2570557?os=web&sv=7.7.5&app=CailianpressWeb", "category": "A股快讯", "topic_tag": "A股快讯", "impact_level": "", "impact_tag": "", "matched_holdings": [], "independent_sources": 2, "report_count": 2, "delta_1h": 0, "heat_score": 3.6, "heat_badge": "24h 追踪", "is_heating": false, "sources": ["东方财富快讯", "财联社"], "lead_source": "财联社", "pub_str": "12-23 17:28", "first_seen_str": "12-23 18:03", "latest_pub_ts": 1798018105}, {"title": "深港和粤澳跨境数据验证平台正式接通", "summary": "【深港和粤澳跨境数据验证平台正式接通】财联社12月23日电，据香港金管局，广东省、深圳市、香港及澳门今日（12月23日）共同宣布，深港跨境数据验证平台与粤澳跨境数据验证平台正式接通，服务全面覆盖粤港澳大湾区所有城市。", "url": "https://api3.cls.cn/share/article/2570555?os=web&sv=7.7.5&app=CailianpressWeb", "category": "A股快讯", "topic_tag": "A股快讯", "impact_level": "", "impact_tag": "", "matched_holdings": [], "independent_sources": 2, "report_count": 2, "delta_1h": 0, "heat_score": 3.6, "heat_badge": "24h 追踪", "is_heating": false, "sources": ["东方财富快讯", "财联社"], "lead_source": "财联社", "pub_str": "12-23 17:26", "first_seen_str": "12-23 18:03", "latest_pub_ts": 1798017995}, {"title": "洛轴股份：获国内首张时速300公里及以下动车组轴箱轴承CRCC认证", "summary": "【洛轴股份：获国内首张时速300公里及以下动车组轴箱轴承CRCC认证】财联社12月23日电，洛轴股份(301699.SZ)公告称，公司收到中铁检验认证中心签发的《铁路产品认证证书》，时速300公里及以下动车组轴箱轴承通过工厂核查、产品检测、装车路试等认证流程，成为国内首家通过该产品认证的企业。证书有效期至2031年3月1日。公司表示，该认证为动车组轴箱轴承配套应用奠定合规基础，但后续配套落地尚需履行行业采购流程等环节，对本报告期业绩影响极小。", "url": "https://api3.cls.cn/share/article/2570554?os=web&sv=7.7.5&app=CailianpressWeb", "category": "A股快讯", "topic_tag": "A股快讯", "impact_level": "", "impact_tag": "", "matched_holdings": [], "independent_sources": 2, "report_count": 2, "delta_1h": 0, "heat_score": 3.6, "heat_badge": "24h 追踪", "is_heating": false, "sources": ["东方财富快讯", "财联社"], "lead_source": "财联社", "pub_str": "12-23 17:26", "first_seen_str": "12-23 18:03", "latest_pub_ts": 1798017965}, {"title": "美股稀土概念股盘前涨幅进一步扩大", "summary": "美股稀土概念股盘前涨幅进一步扩大，Critical Metals涨超7%，USA Rare Earth涨超3%，MP Materials涨近3%。", "url": "https://finance.eastmoney.com/a/202612233962359218.html", "category": "A股快讯", "topic_tag": "A股快讯", "impact_level": "", "impact_tag": "", "matched_holdings": [], "independent_sources": 2, "report_count": 2, "delta_1h": 0, "heat_score": 3.6, "heat_badge": "24h 追踪", "is_heating": false, "sources": ["东方财富快讯", "财联社"], "lead_source": "东方财富快讯", "pub_str": "12-23 17:23", "first_seen_str": "12-23 18:03", "latest_pub_ts": 1798017803}, {"title": "财联社12月23日电，纳指科技ETF景顺(159509)将于2026年12月24日开市起停牌，自2026年12月24日10:30起复牌，停牌期间赎回业务照常办理。", "summary": "", "url": "https://api3.cls.cn/share/article/2570519?os=web&sv=7.7.5&app=CailianpressWeb", "category": "A股快讯", "topic_tag": "A股快讯", "impact_level": "", "impact_tag": "", "matched_holdings": [], "independent_sources": 1, "report_count": 5, "delta_1h": 0, "heat_score": 3.5, "heat_badge": "24h 追踪", "is_heating": false, "sources": ["财联社"], "lead_source": "财联社", "pub_str": "12-23 17:18", "first_seen_str": "12-23 18:03", "latest_pub_ts": 1798017519}, {"title": "摩根大通在金风科技H股的持股比例于12月18日从8.14%降至7.76%", "summary": "【摩根大通在金风科技H股的持股比例于12月18日从8.14%降至7.76%】香港交易所信息显示，摩根大通在金风科技H股的持股比例于12月18日从8.14%降至7.76%，卖出的平均股价为6.6249港元。", "url": "https://finance.eastmoney.com/a/202612233962357444.html", "category": "A股快讯", "topic_tag": "A股快讯", "impact_level": "", "impact_tag": "", "matched_holdings": [], "independent_sources": 1, "report_count": 4, "delta_1h": 0, "heat_score": 3.1, "heat_badge": "24h 追踪", "is_heating": false, "sources": ["东方财富快讯"], "lead_source": "东方财富快讯", "pub_str": "12-23 17:17", "first_seen_str": "12-23 18:03", "latest_pub_ts": 1798017469}, {"title": "华安基金：美联储加息收尾 重视黄金配置机会", "summary": "【华安基金：美联储加息收尾 重视黄金配置机会】华安基金举办2027黄金年度报告发布暨资产配置论坛，公司认为，美联储本轮“短促少次”的预防式加息有望在2027年上半年收尾，对黄金而言，不必等到降息落地，当降息预期开始蔓延，宏观顺风便已形成。若加息周期确认结束，黄金的处境可类比2023年：流动性的底部，新周期的起点。对于黄金而言，战术上可对加息的反复性保持谨慎，但战略上应当重视配置机会。", "url": "https://finance.eastmoney.com/a/202612233962373590.html", "category": "A股快讯", "topic_tag": "宏观/政策稳市", "impact_level": "", "impact_tag": "", "matched_holdings": [], "independent_sources": 1, "report_count": 2, "delta_1h": 0, "heat_score": 3.0, "heat_badge": "24h 追踪", "is_heating": false, "sources": ["东方财富快讯"], "lead_source": "东方财富快讯", "pub_str": "12-23 17:30", "first_seen_str": "12-23 18:03", "latest_pub_ts": 1798018200}, {"title": "OpenAI新模型投行任务得分超Claude 成本低七成", "summary": "【OpenAI新模型投行任务得分超Claude 成本低七成】财联社12月23日电，OpenAI升级金融版ChatGPT，借助GPT-6.3 Astra强化金融推理能力，支持自然语言选股、拆解企业增长来源、核对业绩预期及测算估值。OpenAI内部评测显示，新模型在56项投行业务任务中的平均得分超过Claude Fable 5.2，单项任务成本低约七成。", "url": "https://api3.cls.cn/share/article/2570594?os=web&sv=7.7.5&app=CailianpressWeb", "category": "A股快讯", "topic_tag": "AI大模型", "impact_level": "", "impact_tag": "", "matched_holdings": [], "independent_sources": 1, "report_count": 1, "delta_1h": 0, "heat_score": 2.6, "heat_badge": "24h 追踪", "is_heating": false, "sources": ["财联社"], "lead_source": "财联社", "pub_str": "12-23 18:00", "first_seen_str": "12-23 18:03", "latest_pub_ts": 1798020038}, {"title": "【天融信：披露投资者关系活动 介绍AI安全等业务布局】天融信公告称，公司于2026年12月23日开展特定对象调研及现场参观活动，接待人员包括董事、财务负责人、副总经理孔继阳，副总裁雷晓锋，董事会秘书、副总经理孙嫣。公司核心业务为网络安全与智算云，防火墙连续26年市占第一。AI安全方面，已布局AI赋能安全、AI自身安全两大方向，推出多款智能体安全产品，自研网络安全垂直领域“天问大模型”，AI安全业务", "summary": "存在季节性。密码领域同时布局量子密钥分发与后量子密码，后量子密码暂未形成相关产品收入。智算云为第二增长曲线，可提供全栈一体化能力。本次活动不涉及应披露未披露的重大信息。", "url": "https://finance.sina.cn/7x24/2026-12-23/detail-inkfcieu1612436.d.html", "category": "A股快讯", "topic_tag": "AI大模型", "impact_level": "", "impact_tag": "", "matched_holdings": [], "independent_sources": 1, "report_count": 1, "delta_1h": 0, "heat_score": 2.6, "heat_badge": "24h 追踪", "is_heating": false, "sources": ["新浪财经7x24"], "lead_source": "新浪财经7x24", "pub_str": "12-23 17:56", "first_seen_str": "12-23 18:03", "latest_pub_ts": 1798019786}, {"title": "【国泰海通证券北京安贞门证券营业部买入好当家、九阳股份等】12月23日，游资席位国泰海通证券北京安贞门证券营业部买入好当家约3730万元，无卖出。好当家早盘拉升涨停。该营业部当日还买入东方海洋8076万元，卖出超2万元，东方海洋早盘也拉升涨停。华为算力概念股证通电子盘后数据也显示，该营业部买入9709万元。奥普光电、东信和平、九阳股份盘后数据显示，该营业部亦有大笔买入。", "summary": "", "url": "https://finance.sina.cn/7x24/2026-12-23/detail-inkfcifa7786558.d.html", "category": "A股快讯", "topic_tag": "AI算力/光模块", "impact_level": "", "impact_tag": "", "matched_holdings": [], "independent_sources": 1, "report_count": 1, "delta_1h": 0, "heat_score": 2.6, "heat_badge": "24h 追踪", "is_heating": false, "sources": ["新浪财经7x24"], "lead_source": "新浪财经7x24", "pub_str": "12-23 17:50", "first_seen_str": "12-23 18:03", "latest_pub_ts": 1798019437}, {"title": "【风口研报·公司】创新药放量正在转化为上游耗材采购，这家公司逾60个抗体及ADC项目处于临床Ⅲ期或注册阶段，恒瑞医药、正大天晴、百利天恒等客户均有合作；另有行业受益AI算力+人形机器人共同支撑市场空间", "summary": "①创新药放量正在转化为上游耗材采购，这家公司逾60个抗体及ADC项目处于临床Ⅲ期或注册阶段，恒瑞医药、正大天晴、百利天恒等客户均有合作； ②AI算力+人形机器人共同支撑市场空间，分析师强call机床行业有望受益政策支持与本土替代共振，正迈向高质量发展阶段。", "url": "https://api3.cls.cn/share/article/2570315?os=web&sv=7.7.5&app=CailianpressWeb", "category": "A股快讯", "topic_tag": "AI算力/光模块", "impact_level": "", "impact_tag": "", "matched_holdings": [], "independent_sources": 1, "report_count": 1, "delta_1h": 0, "heat_score": 2.6, "heat_badge": "24h 追踪", "is_heating": false, "sources": ["财联社"], "lead_source": "财联社", "pub_str": "12-23 17:28", "first_seen_str": "12-23 18:03", "latest_pub_ts": 1798018119}, {"title": "泰国主要房地产商素帕莱建议该国政府推出首套房支持政策：担保首付、减免税费等", "summary": "【泰国主要房地产商素帕莱建议该国政府推出首套房支持政策：担保首付、减免税费等】财联社12月23日电，泰国主要房地产开发商素帕莱（Supalai）董事会执行主席巴提普·当玛蒂塔姆表示，泰国经济增长放缓导致居民购买力减弱，而能源价格上涨推动通胀走高，进一步加重家庭债务负担，其中中低收入群体受到的影响尤为明显。尽管利率仍维持在较低水平，但居民购房能力依然承压。他呼吁政府借鉴澳大利亚经验，推出首套房支持政策，通过政府担保首付款、减免相关税费等措施，降低首次购房者的置业门槛，提振房地产市场需求。", "url": "https://api3.cls.cn/share/article/2570508?os=web&sv=7.7.5&app=CailianpressWeb", "category": "A股快讯", "topic_tag": "宏观/政策稳市", "impact_level": "", "impact_tag": "", "matched_holdings": [], "independent_sources": 1, "report_count": 1, "delta_1h": 0, "heat_score": 2.6, "heat_badge": "24h 追踪", "is_heating": false, "sources": ["财联社"], "lead_source": "财联社", "pub_str": "12-23 17:10", "first_seen_str": "12-23 18:03", "latest_pub_ts": 1798017038}, {"title": "财联社12月23日电，WTI原油期货跌幅扩大至3%，报81.814美元/桶。", "summary": "", "url": "https://api3.cls.cn/share/article/2570581?os=web&sv=7.7.5&app=CailianpressWeb", "category": "A股快讯", "topic_tag": "A股快讯", "impact_level": "", "impact_tag": "", "matched_holdings": [], "independent_sources": 1, "report_count": 2, "delta_1h": 0, "heat_score": 2.5, "heat_badge": "24h 追踪", "is_heating": false, "sources": ["财联社"], "lead_source": "财联社", "pub_str": "12-23 17:40", "first_seen_str": "12-23 18:03", "latest_pub_ts": 1798018800}, {"title": "贝莱德在中金公司H股的持股比例于12月18日从5.84%升至6.23%", "summary": "【贝莱德在中金公司H股的持股比例于12月18日从5.84%升至6.23%】香港交易所信息显示，贝莱德在中金公司H股的持股比例于12月18日从5.84%升至6.23%。", "url": "https://finance.eastmoney.com/a/202612233962351943.html", "category": "A股快讯", "topic_tag": "A股快讯", "impact_level": "", "impact_tag": "", "matched_holdings": [], "independent_sources": 1, "report_count": 2, "delta_1h": 0, "heat_score": 2.5, "heat_badge": "24h 追踪", "is_heating": false, "sources": ["东方财富快讯"], "lead_source": "东方财富快讯", "pub_str": "12-23 17:07", "first_seen_str": "12-23 18:03", "latest_pub_ts": 1798016867}, {"title": "【奥特佳：672.48万股限制性股票12月28日解禁上市】奥特佳公告称，公司2024年限制性股票激励计划预留授予部分第一个解除限售期解除限售条件已成就。本次符合解除限售条件的激励对象共63人，解除限售股份数量为672.48万股，占公司目前总股本的0.1914%，上市流通日为2026年12月28日。", "summary": "", "url": "", "category": "A股快讯", "topic_tag": "A股快讯", "impact_level": "", "impact_tag": "", "matched_holdings": [], "independent_sources": 1, "report_count": 1, "delta_1h": 0, "heat_score": 2.1, "heat_badge": "24h 追踪", "is_heating": false, "sources": ["新浪财经7x24"], "lead_source": "新浪财经7x24", "pub_str": "12-23 18:03", "first_seen_str": "12-23 18:03", "latest_pub_ts": 1798020214}, {"title": "【荣盛发展：连续12个交易日股价低于1元 存面值退市风险】荣盛发展公告称，截至2026年12月23日，公司股票收盘价格已连续十二个交易日均低于1元，存在可能因股价低于面值被终止上市的风险。根据相关规则，若公司股票连续二十个交易日收盘价均低于1元，深交所将终止其股票上市交易，且因触及交易类强制退市情形终止上市的股票不进入退市整理期。公司正积极探讨债务风险化解路径，日常经营正常开展，将依规及时履行信息", "summary": "披露义务。", "url": "https://finance.sina.cn/7x24/2026-12-23/detail-inkfcifa7796174.d.html", "category": "A股快讯", "topic_tag": "A股快讯", "impact_level": "", "impact_tag": "", "matched_holdings": [], "independent_sources": 1, "report_count": 1, "delta_1h": 0, "heat_score": 2.1, "heat_badge": "24h 追踪", "is_heating": false, "sources": ["新浪财经7x24"], "lead_source": "新浪财经7x24", "pub_str": "12-23 18:03", "first_seen_str": "12-23 18:03", "latest_pub_ts": 1798020210}], "review": {"latest_pos_date": "2026-12-23", "account_summary": {"total_assets": 325539.88, "market_value": 241233.6, "cash": 84305.78, "position_pct": 74.1, "note": "金元证券(**7699) + 中天国富(**0335) 2026-12-23 收盘合并实盘快照"}, "holdings": [{"symbol": "sz300508", "name": "维宏股份", "shares": 1900, "cost": 58.0908, "cost_stop_8": 53.4435, "weight_pct": 33.27, "snap_date": "2026-12-23", "snap_price": 57.0037, "opened_date": "2026-12-23", "since_date": "2026-12-23", "price": 57.0037, "pct": 1.19, "ma55_15m": 56.3109, "ma55_60m": 48.6097, "ma55_day": 42.2195, "l10": 40.2156, "max_high": 61.2832, "peak_pnl_pct": 5.5, "pullback_pct": 6.98, "risk_alerts": []}, {"symbol": "sz300461", "name": "田中精机", "shares": 1400, "cost": 55.0443, "cost_stop_8": 50.6408, "weight_pct": 22.71, "snap_date": "2026-12-23", "snap_price": 52.8072, "opened_date": "", "since_date": "2026-12-22", "price": 52.8072, "pct": -3.05, "ma55_15m": 54.0355, "ma55_60m": 45.5753, "ma55_day": 40.1677, "l10": 37.9852, "max_high": 58.988, "peak_pnl_pct": 7.16, "pullback_pct": 10.48, "risk_alerts": ["⚪破15mMA55"]}, {"symbol": "sh588170", "name": "科创半导ETF", "shares": 56000, "cost": 0.867, "cost_stop_8": 0.7976, "weight_pct": 12.56, "snap_date": "2026-12-23", "snap_price": 0.7301, "opened_date": "", "since_date": "2026-12-21", "price": 0.7301, "pct": -3.18, "ma55_15m": 0.7794, "ma55_60m": 0.8004, "ma55_day": 0.7463, "l10": 0.7541, "max_high": 0.8101, "peak_pnl_pct": -6.56, "pullback_pct": 9.88, "risk_alerts": ["🔴低于摊薄成本-8%参考", "🔴破日MA55", "🔴破10日低", "🟡破60mMA55", "⚪破15mMA55"]}, {"symbol": "sz159952", "name": "创业板ETF(159952)", "shares": 13300, "cost": 1.546, "cost_stop_8": 1.4223, "weight_pct": 5.56, "snap_date": "2026-12-23", "snap_price": 1.3609, "opened_date": "", "since_date": "2026-12-21", "price": 1.3609, "pct": -2.44, "ma55_15m": 1.4162, "ma55_60m": 1.4239, "ma55_day": 1.5205, "l10": 1.383, "max_high": 1.457, "peak_pnl_pct": -5.76, "pullback_pct": 6.6, "risk_alerts": ["🔴低于摊薄成本-8%参考", "🔴破日MA55", "🔴破10日低", "🟡破60mMA55", "⚪破15mMA55"]}], "watchlist": [{"symbol": "sz002685", "name": "华东重机", "strategy": "", "score": ""}, {"symbol": "sz002212", "name": "天融信", "strategy": "", "score": ""}], "chi_pool": [{"symbol": "sh688210", "name": "统联精密", "theme": "消费电子转型机器人"}, {"symbol": "sh605118", "name": "力鼎光电", "theme": "消费电子转型机器人"}, {"symbol": "sz300461", "name": "田中精机", "theme": "工业母机/机器人设备"}, {"symbol": "sz002530", "name": "金财互联", "theme": "工业母机/机器人设备"}, {"symbol": "sh603608", "name": "天创股份", "theme": "工业母机/机器人设备"}, {"symbol": "sz300946", "name": "恒而达", "theme": "工业母机/机器人设备"}, {"symbol": "sz300809", "name": "华辰装备", "theme": "工业母机/机器人设备"}, {"symbol": "sh688577", "name": "浙海德曼", "theme": "工业母机/机器人设备"}, {"symbol": "sh603135", "name": "中重科技", "theme": "工业母机/机器人设备"}, {"symbol": "sz002903", "name": "宇环数控", "theme": "工业母机/机器人设备"}, {"symbol": "sz002520", "name": "日发精机", "theme": "工业母机/机器人设备"}, {"symbol": "sz000837", "name": "秦川机床", "theme": "工业母机/机器人设备"}], "push_count": 104, "sync_warnings": [], "f8a": {"version": "V4.2", "strategy_name": "F8-A 动态持仓名额限制（正常5只 / 回撤>=10%限2只 / 收窄<=5%恢复）", "price_basis": "db_backward_adjusted", "frozen_params": {"low60_cap": 1.25, "market_gate": "000852.SH > MA20", "max_daily_picks": 2, "max_slots": 5, "dd_slots": 2, "per_slot_pct": 0.16, "dd_trigger": 0.1, "dd_recover": 0.05, "hard_sl": 0.08, "max_hold_days": 60, "cost_one_way": 0.0015, "profit_lock": null}, "start_date": "2026-12-23", "last_date": "2026-12-23", "initial_capital": 100000.0, "cash": 100000.0, "equity": 100000.0, "nav": 1.0, "peak_nav": 1.0, "drawdown_pct": 0.0, "in_throttle": false, "active_slots": 5, "csi1000_above_ma20": false, "positions": {}, "pending_candidates": [], "nav_history": [{"date": "2026-12-23", "nav": 1.0, "equity": 100000.0, "cash": 100000.0, "positions_cnt": 0, "drawdown_pct": 0.0, "in_throttle": false, "active_slots": 5}], "closed_trades": [], "daily_log": [{"date": "2026-12-23", "events": ["前瞻账户初始化完成（等待下一交易日信号执行）"]}]}, "d_trend": {"version": "V4.2", "pool_name": "D 强趋势观察池（Close <= MA20×1.15 · 独立人工参考）", "latest_date": "2026-12-23", "csi1000_above_ma20": false, "latest_picks": [], "history": {"2026-12-23": []}, "stats": {}}}, "sources": [], "charts": {}};
+
+function esc(s) {
+  return String(s == null ? "" : s)
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+function fmtAmt(yuan) {
+  const v = Number(yuan || 0);
+  const abs = Math.abs(v);
+  if (abs >= 1e8) return (v / 1e8).toFixed(2) + "亿";
+  if (abs >= 1e4) return (v / 1e4).toFixed(1) + "万";
+  return v.toFixed(0) + "元";
+}
+function fmtVol(lots) {
+  const v = Number(lots || 0);
+  if (v >= 1e4) return (v / 1e4).toFixed(1) + "万手";
+  return v.toFixed(0) + "手";
+}
+function rankClass(r) {
+  if (r <= 3) return "r1";
+  if (r <= 6) return "r2";
+  if (r <= 10) return "r3";
+  if (r <= 15) return "r4";
+  if (r <= 25) return "r5";
+  if (r <= 60) return "r6";
+  return "r7";
+}
+
+// 顶部状态栏
+(function renderMeta() {
+  const box = document.getElementById("meta-pills");
+  const okSrc = DATA.sources.filter(s => s.ok === true).length;
+  const activeSrc = DATA.sources.filter(s => s.ok !== null).length;
+  const xPending = DATA.sources.some(s => s.type === "x_list" && s.ok === null);
+  let html = `
+    <span class="pill">数据日 ${esc(DATA.data_date)}</span>
+    <span class="pill">更新于 ${esc(DATA.built_at)}</span>
+    <span class="pill ${okSrc > 0 ? 'ok' : 'warn'}">数据源 ${okSrc}/${activeSrc} 正常</span>
+    <span class="pill">近24h 聚合事件 ${DATA.clusters.length} 组</span>
+  `;
+  if (DATA.serve_mode) html += `<span class="pill ok">实时自动保鲜中</span>`;
+  if (xPending) html += `<span class="pill warn">X 源待配置（当前国内快讯+板块运行中）</span>`;
+  if (DATA.serve_mode) html += `<button class="btn-refresh" onclick="triggerRefresh()">立即刷新数据</button>`;
+  box.innerHTML = html;
+})();
+
+async function triggerRefresh() {
+  const btn = document.querySelector(".btn-refresh");
+  if (btn) { btn.textContent = "刷新中..."; btn.disabled = true; }
+  try {
+    await fetch("/api/refresh", { method: "POST" });
+    location.reload();
+  } catch (e) {
+    alert("刷新失败: " + e);
+    if (btn) { btn.textContent = "立即刷新数据"; btn.disabled = false; }
+  }
+}
+
+// Tab 切换
+document.querySelectorAll(".nav-tab").forEach(btn => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll(".nav-tab").forEach(b => b.classList.remove("active"));
+    document.querySelectorAll(".panel").forEach(p => p.classList.remove("active"));
+    btn.classList.add("active");
+    document.getElementById("tab-" + btn.dataset.tab).classList.add("active");
+    if (btn.dataset.tab === "kline") {
+      setTimeout(() => { resizeCanvas(); drawChart(); }, 20);
+    }
+  });
+});
+
+// 1. 热度日历
+let calFilter = "all";
+function renderCalendar() {
+  const cal = DATA.calendar || { dates: [], rows: [] };
+  const container = document.getElementById("cal-container");
+  if (!cal.dates || !cal.dates.length || !cal.rows || !cal.rows.length) {
+    container.innerHTML = `<div class="empty">暂无板块日历数据，请先运行：<code>python tools/sync_radar_and_web.py --backfill-days 20</code></div>`;
+    return;
+  }
+  let rows = cal.rows;
+  if (calFilter === "holdings") rows = rows.filter(r => r.matched_holdings && r.matched_holdings.length > 0);
+  else if (calFilter === "top15") rows = rows.filter(r => r.latest_rank <= 15);
+  if (!rows.length) { container.innerHTML = `<div class="empty">当前筛选条件下暂无匹配板块</div>`; return; }
+
+  let html = `<table class="cal"><thead><tr><th>板块 / 日期</th>`;
+  cal.dates.forEach(d => { html += `<th>${esc(d.slice(5))}</th>`; });
+  html += `</tr></thead><tbody>`;
+  rows.forEach(r => {
+    const htag = (r.matched_holdings && r.matched_holdings.length)
+      ? `<span class="htag" title="${esc(r.matched_holdings.join('、'))}">★ ${esc(r.matched_holdings[0].split('(')[0])}</span>` : "";
+    html += `<tr><td class="bname">${esc(r.board_name)}<span class="avg">均#${Math.round(r.avg_rank)}</span>${htag}</td>`;
+    cal.dates.forEach(d => {
+      const c = r.cells[d];
+      if (!c) html += `<td class="cell r7">-</td>`;
+      else {
+        const tip = `${r.board_name} (${d})\n综合排名: #${c.rank}\n涨跌幅: ${c.pct >= 0 ? '+' : ''}${c.pct}%\n成交额: ${c.amt_yi}亿`
+          + (c.top_stock ? `\n领涨股: ${c.top_stock} (${c.top_stock_pct >= 0 ? '+' : ''}${c.top_stock_pct}%)` : "");
+        html += `<td class="cell ${rankClass(c.rank)}" title="${esc(tip)}">${c.rank}</td>`;
+      }
+    });
+    html += `</tr>`;
+  });
+  html += `</tbody></table>`;
+  container.innerHTML = html;
+}
+document.querySelectorAll("#cal-filters .chip").forEach(ch => {
+  ch.addEventListener("click", () => {
+    document.querySelectorAll("#cal-filters .chip").forEach(c => c.classList.remove("active"));
+    ch.classList.add("active");
+    calFilter = ch.dataset.filter;
+    renderCalendar();
+  });
+});
+renderCalendar();
+
+// 2. 发酵热点
+let feedCat = "全部";
+function renderFeedFilters() {
+  const cats = ["全部", "正在升温", "半导体", "AI算力", "AI动态", "全球科技", "A股快讯", "X精选"];
+  const bar = document.getElementById("feed-filters");
+  bar.innerHTML = cats.map(c => `<button class="chip ${c === feedCat ? 'active' : ''}" data-cat="${esc(c)}">${esc(c)}</button>`).join("");
+  bar.querySelectorAll(".chip").forEach(btn => {
+    btn.addEventListener("click", () => { feedCat = btn.dataset.cat; renderFeedFilters(); renderFeedList(); });
+  });
+}
+function renderFeedList() {
+  const list = document.getElementById("feed-list");
+  let items = DATA.clusters || [];
+  if (feedCat === "正在升温") items = items.filter(x => x.is_heating || x.delta_1h > 0);
+  else if (feedCat !== "全部") items = items.filter(x => x.category === feedCat || (x.topic_tag && x.topic_tag.includes(feedCat)));
+  if (!items.length) { list.innerHTML = `<div class="empty">当前分类下暂无发酵事件</div>`; return; }
+  list.innerHTML = items.map((x, idx) => {
+    const cardCls = x.impact_level === "BEARISH" ? "feed-card bearish" : (x.is_heating ? "feed-card heating" : "feed-card");
+    const num = String(idx + 1).padStart(2, "0");
+    const impactHtml = x.impact_tag ? `<span class="impact-pill ${x.impact_level === 'BULLISH' ? 'bull' : ''}">${esc(x.impact_tag)}</span>` : "";
+    const holdHtml = (x.matched_holdings || []).map(h => `<span class="tag-hold">命中：${esc(h)}</span>`).join("");
+    const linkHtml = x.url ? `<a href="${esc(x.url)}" target="_blank" rel="noopener">原文 ↗</a>` : "";
+    return `
+      <div class="${cardCls}">
+        <div class="feed-top">
+          <span class="idx-badge">#${num}</span>
+          <span>发布 ${esc(x.pub_str)} · 首次发现 ${esc(x.first_seen_str)}</span>
+          <span class="heat-pill ${x.is_heating ? '' : 'cool'}">${esc(x.heat_badge)}</span>
+          ${impactHtml}
+        </div>
+        <h3 class="feed-title">${esc(x.title)}</h3>
+        ${x.summary ? `<p class="feed-summary">${esc(x.summary)}</p>` : ""}
+        <div class="feed-foot">
+          <span class="tag-cat">${esc(x.topic_tag || x.category)}</span>
+          <span>主源：${esc(x.lead_source)}</span>
+          <span>独立报道 <strong>${x.independent_sources}</strong></span>
+          <span>热度 <strong>${x.heat_score}</strong></span>
+          ${linkHtml} ${holdHtml}
+        </div>
+        <div class="feed-sources">全部来源 (${x.report_count} 条报道)：${esc((x.sources || []).join(" · "))}</div>
+      </div>`;
+  }).join("");
+}
+renderFeedFilters();
+renderFeedList();
+
+// 3. 个股全周期 K 线 + 红买绿卖金额堆叠柱（方向估算） + 滚轮缩放 & 拖拽平移
+const chartCache = DATA.charts || {};
+let curCode = Object.keys(chartCache)[0] || "300508";
+let curPeriod = "60s";
+let volMode = "amt"; // amt | vol
+let curSeries = null;
+let viewStart = 0;
+let viewEnd = 0;
+let hoverIdx = -1;
+let isDragging = false;
+let dragStartX = 0;
+let dragStartView = 0;
+
+const canvas = document.getElementById("kline-canvas");
+const ctx = canvas.getContext("2d");
+
+function initSymbolChips() {
+  const bar = document.getElementById("symbol-chips");
+  const seen = new Set();
+  const list = [];
+  Object.values(chartCache).forEach(c => {
+    if (!seen.has(c.symbol)) { seen.add(c.symbol); list.push({ code: c.symbol, name: c.name }); }
+  });
+  ((DATA.review && DATA.review.holdings) || []).forEach(h => {
+    const d = String(h.symbol || "").replace(/\D/g, "");
+    if (d.length === 6 && !seen.has(d)) { seen.add(d); list.push({ code: d, name: h.name }); }
+  });
+  if (!list.length) {
+    list.push(
+      { code: "300508", name: "维宏股份" },
+      { code: "300461", name: "田中精机" },
+      { code: "588170", name: "科创半导ETF" },
+      { code: "159952", name: "创业板ETF" }
+    );
+  }
+  bar.innerHTML = list.map(it =>
+    `<button class="chip ${it.code === curCode ? 'active' : ''}" data-code="${esc(it.code)}">${esc(it.name)} ${esc(it.code)}</button>`
+  ).join("");
+  bar.querySelectorAll(".chip").forEach(btn => {
+    btn.addEventListener("click", () => loadChart(btn.dataset.code, curPeriod));
+  });
+}
+
+async function loadChart(code, period) {
+  const clean = String(code || "").replace(/\D/g, "");
+  if (clean.length !== 6) { alert("请输入 6 位 A 股或 ETF 代码"); return; }
+  curCode = clean;
+  curPeriod = period;
+  document.getElementById("code-input").value = clean;
+  initSymbolChips();
+  document.querySelectorAll("#period-chips .chip").forEach(b => b.classList.toggle("active", b.dataset.p === period));
+
+  const cached = chartCache[clean] && chartCache[clean].periods && chartCache[clean].periods[period];
+  if (cached && cached.ok) {
+    applyChartData(cached);
+    return;
+  }
+
+  if (DATA.serve_mode) {
+    document.getElementById("chart-summary").innerHTML = `正在实时拉取 <strong>${esc(clean)}</strong> (${esc(period)}) ...`;
+    try {
+      const resp = await fetch(`/api/kline?code=${encodeURIComponent(clean)}&period=${encodeURIComponent(period)}`);
+      const res = await resp.json();
+      if (res && res.ok) {
+        if (!chartCache[clean]) chartCache[clean] = { symbol: clean, name: res.name || clean, periods: {} };
+        chartCache[clean].periods[period] = res;
+        applyChartData(res);
+      } else {
+        curSeries = null;
+        document.getElementById("chart-summary").innerHTML = `<span class="status-fail">拉取失败：${esc((res && res.error) || '无数据')}</span>`;
+        drawChart();
+      }
+    } catch (e) {
+      document.getElementById("chart-summary").innerHTML = `<span class="status-fail">请求失败：${esc(e)}</span>`;
+    }
+  } else {
+    curSeries = null;
+    document.getElementById("chart-summary").innerHTML =
+      `<span class="status-wait">静态 HTML 模式仅预加载了持仓的常用周期（60秒/15分/60分/日K）。要在线切换任意股票与 15秒/5分/30分/周K/月K，请运行：<code>python tools/sync_radar_and_web.py --serve --port 8765 --open</code></span>`;
+    drawChart();
+  }
+}
+
+function applyChartData(res) {
+  curSeries = res;
+  const n = (res.bars || []).length;
+  viewStart = Math.max(0, n - 120);
+  viewEnd = n;
+  hoverIdx = n - 1;
+  const buyPct = ((res.buy_ratio || 0.5) * 100).toFixed(1);
+  const sellPct = (100 - Number(buyPct)).toFixed(1);
+  const netCls = (res.net_buy_amt || 0) >= 0 ? "c-up" : "c-down";
+  const netSign = (res.net_buy_amt || 0) >= 0 ? "+" : "";
+  document.getElementById("chart-summary").innerHTML = `
+    <span><strong>${esc(res.name)} (${esc(res.symbol)})</strong></span>
+    <span class="pill">${esc(res.mode_label || res.period)}</span>
+    <span>区间总额 <strong>${fmtAmt(res.total_amt)}</strong></span>
+    <span>红买 <span class="c-up">${fmtAmt(res.total_buy_amt)} (${buyPct}%)</span></span>
+    <span>绿卖 <span class="c-down">${fmtAmt(res.total_sell_amt)} (${sellPct}%)</span></span>
+    <span>净买 <span class="${netCls}">${netSign}${fmtAmt(res.net_buy_amt)}</span></span>
+  `;
+  resizeCanvas();
+  drawChart();
+  if (n > 0) updateCrosshairBar(res.bars[n - 1]);
+}
+
+function resizeCanvas() {
+  const wrap = document.getElementById("canvas-wrap");
+  const dpr = window.devicePixelRatio || 1;
+  canvas.width = Math.max(300, wrap.clientWidth) * dpr;
+  canvas.height = Math.max(300, wrap.clientHeight) * dpr;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+
+function drawChart() {
+  const wrap = document.getElementById("canvas-wrap");
+  const W = wrap.clientWidth || 900;
+  const H = wrap.clientHeight || 520;
+  ctx.clearRect(0, 0, W, H);
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, W, H);
+
+  if (!curSeries || !curSeries.bars || !curSeries.bars.length) {
+    ctx.fillStyle = "#94a3b8";
+    ctx.font = "14px sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText("暂无 K 线数据（点击上方持仓代码，或在 --serve 模式下输入任意代码查询）", W / 2, H / 2);
+    return;
+  }
+
+  const bars = curSeries.bars;
+  const s = Math.max(0, Math.min(viewStart, bars.length - 1));
+  const e = Math.max(s + 1, Math.min(viewEnd, bars.length));
+  const vis = bars.slice(s, e);
+  const count = vis.length;
+
+  const padL = 12, padR = 72, padT = 18, padB = 26;
+  const plotW = W - padL - padR;
+  const priceH = Math.floor((H - padT - padB) * 0.66);
+  const gapH = 18;
+  const volTop = padT + priceH + gapH;
+  const volH = H - volTop - padB;
+
+  let minP = Infinity, maxP = -Infinity, maxV = 0;
+  vis.forEach(b => {
+    if (b.l < minP) minP = b.l;
+    if (b.h > maxP) maxP = b.h;
+    if (b.ma55 != null) { minP = Math.min(minP, b.ma55); maxP = Math.max(maxP, b.ma55); }
+    const vVal = volMode === "amt" ? b.amt : b.vol;
+    if (vVal > maxV) maxV = vVal;
+  });
+  if (minP === maxP) { minP *= 0.99; maxP *= 1.01; }
+  const pPad = (maxP - minP) * 0.06;
+  minP -= pPad; maxP += pPad;
+  if (maxV <= 0) maxV = 1;
+
+  const yPrice = p => padT + (maxP - p) / (maxP - minP) * priceH;
+  const stepX = plotW / count;
+  const barW = Math.max(2, Math.min(14, stepX * 0.68));
+
+  // 网格与价格刻度
+  ctx.strokeStyle = "#f1f5f9";
+  ctx.lineWidth = 1;
+  ctx.fillStyle = "#64748b";
+  ctx.font = "11px sans-serif";
+  ctx.textAlign = "left";
+  for (let i = 0; i <= 5; i++) {
+    const py = padT + (priceH / 5) * i;
+    const pVal = maxP - (maxP - minP) * (i / 5);
+    ctx.beginPath(); ctx.moveTo(padL, py); ctx.lineTo(W - padR, py); ctx.stroke();
+    ctx.fillText(pVal.toFixed(pVal < 5 ? 3 : 2), W - padR + 6, py + 4);
+  }
+  // 分隔线
+  ctx.strokeStyle = "#e2e8f0";
+  ctx.beginPath(); ctx.moveTo(padL, volTop - 6); ctx.lineTo(W - padR, volTop - 6); ctx.stroke();
+
+  // 量能刻度
+  for (let i = 0; i <= 2; i++) {
+    const vy = volTop + (volH / 2) * i;
+    const vVal = maxV * (1 - i / 2);
+    ctx.strokeStyle = "#f1f5f9";
+    ctx.beginPath(); ctx.moveTo(padL, vy); ctx.lineTo(W - padR, vy); ctx.stroke();
+    ctx.fillStyle = "#64748b";
+    ctx.fillText(volMode === "amt" ? fmtAmt(vVal) : fmtVol(vVal), W - padR + 6, vy + 4);
+  }
+
+  // K 线 & 红买绿卖堆叠柱
+  vis.forEach((b, i) => {
+    const cx = padL + (i + 0.5) * stepX;
+    const isUp = b.c >= b.o;
+    const col = isUp ? "#d93025" : "#0f9d58";
+
+    // 影线
+    ctx.strokeStyle = col;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(cx, yPrice(b.h));
+    ctx.lineTo(cx, yPrice(b.l));
+    ctx.stroke();
+
+    // 实体
+    const yO = yPrice(b.o), yC = yPrice(b.c);
+    const bodyTop = Math.min(yO, yC);
+    const bodyH = Math.max(1.2, Math.abs(yC - yO));
+    ctx.fillStyle = col;
+    ctx.fillRect(cx - barW / 2, bodyTop, barW, bodyH);
+
+    // 堆叠红买(下) + 绿卖(上) 柱
+    const totalV = volMode === "amt" ? b.amt : b.vol;
+    const totalH = (totalV / maxV) * volH;
+    const buyH = totalH * (b.buy_ratio != null ? b.buy_ratio : 0.5);
+    const sellH = Math.max(0, totalH - buyH);
+    const baseY = volTop + volH;
+    // 红买（底部）
+    ctx.fillStyle = "#e03e36";
+    ctx.fillRect(cx - barW / 2, baseY - buyH, barW, buyH);
+    // 绿卖（上方叠加）
+    ctx.fillStyle = "#16a34a";
+    ctx.fillRect(cx - barW / 2, baseY - buyH - sellH, barW, sellH);
+
+    // 午休分隔标注
+    if (b.t === "13:00" || b.t === "13:00:00") {
+      ctx.fillStyle = "#94a3b8";
+      ctx.font = "11px sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText("午休", cx, volTop - 9);
+    }
+  });
+
+  // 分时 VWAP 黄虚线
+  if (vis.some(b => b.vwap != null)) {
+    ctx.save();
+    ctx.strokeStyle = "#f59e0b";
+    ctx.lineWidth = 1.3;
+    ctx.setLineDash([4, 3]);
+    ctx.beginPath();
+    let started = false;
+    vis.forEach((b, i) => {
+      if (b.vwap == null) return;
+      const cx = padL + (i + 0.5) * stepX;
+      const cy = yPrice(b.vwap);
+      if (!started) { ctx.moveTo(cx, cy); started = true; } else ctx.lineTo(cx, cy);
+    });
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // MA55 生命线（紫色实线）
+  if (vis.some(b => b.ma55 != null)) {
+    ctx.save();
+    ctx.strokeStyle = "#7c3aed";
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    let started = false;
+    vis.forEach((b, i) => {
+      if (b.ma55 == null) return;
+      const cx = padL + (i + 0.5) * stepX;
+      const cy = yPrice(b.ma55);
+      if (!started) { ctx.moveTo(cx, cy); started = true; } else ctx.lineTo(cx, cy);
+    });
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // X 轴时间标签
+  ctx.fillStyle = "#64748b";
+  ctx.font = "11px sans-serif";
+  ctx.textAlign = "center";
+  const labelEvery = Math.max(1, Math.floor(count / 8));
+  for (let i = 0; i < count; i += labelEvery) {
+    const cx = padL + (i + 0.5) * stepX;
+    ctx.fillText(vis[i].t, cx, H - 8);
+  }
+
+  // 十字准星
+  if (hoverIdx >= s && hoverIdx < e) {
+    const localI = hoverIdx - s;
+    const cx = padL + (localI + 0.5) * stepX;
+    const b = vis[localI];
+    const cy = yPrice(b.c);
+    ctx.save();
+    ctx.strokeStyle = "rgba(30,41,59,0.45)";
+    ctx.setLineDash([3, 3]);
+    ctx.beginPath();
+    ctx.moveTo(cx, padT); ctx.lineTo(cx, H - padB);
+    ctx.moveTo(padL, cy); ctx.lineTo(W - padR, cy);
+    ctx.stroke();
+    ctx.restore();
+  }
+}
+
+function updateCrosshairBar(b) {
+  if (!b) return;
+  const dec = b.c < 5 ? 3 : 2;
+  const pctCls = b.pct >= 0 ? "c-up" : "c-down";
+  const pctSign = b.pct >= 0 ? "+" : "";
+  const bp = ((b.buy_ratio || 0.5) * 100).toFixed(1);
+  const sp = (100 - Number(bp)).toFixed(1);
+  const net = (b.buy_amt || 0) - (b.sell_amt || 0);
+  const netCls = net >= 0 ? "c-up" : "c-down";
+  const maTxt = b.ma55 != null ? `<span>MA55 <b style="color:#7c3aed">${b.ma55.toFixed(dec)}</b></span>` : "";
+  const trTxt = b.trades ? `<span>笔数 <b>${b.trades}</b></span>` : "";
+  document.getElementById("crosshair-bar").innerHTML = `
+    <span>时间 <b>${esc(b.t)}</b></span>
+    <span>开 <b>${b.o.toFixed(dec)}</b></span>
+    <span>高 <b>${b.h.toFixed(dec)}</b></span>
+    <span>低 <b>${b.l.toFixed(dec)}</b></span>
+    <span>收 <b class="${pctCls}">${b.c.toFixed(dec)} (${pctSign}${b.pct.toFixed(2)}%)</b></span>
+    <span>总额 <b>${fmtAmt(b.amt)}</b></span>
+    <span>买 <b class="c-up">${fmtAmt(b.buy_amt)} (${bp}%)</b> / 卖 <b class="c-down">${fmtAmt(b.sell_amt)} (${sp}%)</b></span>
+    <span>净买 <b class="${netCls}">${net >= 0 ? '+' : ''}${fmtAmt(net)}</b></span>
+    ${maTxt} ${trTxt}
+    <span class="zoom-hint">滚轮缩放 · 拖动平移</span>
+  `;
+}
+
+function zoomView(factor, anchorRatio = 0.5) {
+  if (!curSeries || !curSeries.bars || !curSeries.bars.length) return;
+  const n = curSeries.bars.length;
+  const curLen = viewEnd - viewStart;
+  const newLen = Math.max(20, Math.min(n, Math.round(curLen * factor)));
+  const anchor = viewStart + curLen * anchorRatio;
+  let ns = Math.round(anchor - newLen * anchorRatio);
+  let ne = ns + newLen;
+  if (ns < 0) { ns = 0; ne = newLen; }
+  if (ne > n) { ne = n; ns = Math.max(0, n - newLen); }
+  viewStart = ns; viewEnd = ne;
+  drawChart();
+}
+
+canvas.addEventListener("wheel", ev => {
+  if (!curSeries || !curSeries.bars || !curSeries.bars.length) return;
+  ev.preventDefault();
+  const rect = canvas.getBoundingClientRect();
+  const ratio = Math.max(0, Math.min(1, (ev.clientX - rect.left - 12) / Math.max(1, rect.width - 84)));
+  zoomView(ev.deltaY < 0 ? 0.8 : 1.25, ratio);
+}, { passive: false });
+
+canvas.addEventListener("mousedown", ev => {
+  isDragging = true;
+  dragStartX = ev.clientX;
+  dragStartView = viewStart;
+});
+window.addEventListener("mouseup", () => { isDragging = false; });
+canvas.addEventListener("mousemove", ev => {
+  if (!curSeries || !curSeries.bars || !curSeries.bars.length) return;
+  const rect = canvas.getBoundingClientRect();
+  const plotW = Math.max(1, rect.width - 84);
+  const count = Math.max(1, viewEnd - viewStart);
+  if (isDragging) {
+    const dx = ev.clientX - dragStartX;
+    const shift = Math.round(-dx / (plotW / count));
+    const n = curSeries.bars.length;
+    let ns = Math.max(0, Math.min(n - count, dragStartView + shift));
+    viewStart = ns; viewEnd = ns + count;
+    drawChart();
+    return;
+  }
+  const relX = ev.clientX - rect.left - 12;
+  const idx = viewStart + Math.floor((relX / plotW) * count);
+  if (idx >= viewStart && idx < viewEnd) {
+    hoverIdx = idx;
+    drawChart();
+    updateCrosshairBar(curSeries.bars[idx]);
+  }
+});
+
+document.querySelectorAll("#period-chips .chip").forEach(btn => {
+  btn.addEventListener("click", () => loadChart(curCode, btn.dataset.p));
+});
+document.querySelectorAll("[data-vmode]").forEach(btn => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll("[data-vmode]").forEach(b => b.classList.remove("active"));
+    btn.classList.add("active");
+    volMode = btn.dataset.vmode;
+    drawChart();
+  });
+});
+document.getElementById("btn-zoom-in").addEventListener("click", () => zoomView(0.75, 0.5));
+document.getElementById("btn-zoom-out").addEventListener("click", () => zoomView(1.35, 0.5));
+document.getElementById("btn-zoom-reset").addEventListener("click", () => {
+  if (!curSeries) return;
+  const n = curSeries.bars.length;
+  viewStart = Math.max(0, n - 120); viewEnd = n;
+  drawChart();
+});
+document.getElementById("btn-load-code").addEventListener("click", () => {
+  loadChart(document.getElementById("code-input").value, curPeriod);
+});
+document.getElementById("code-input").addEventListener("keydown", ev => {
+  if (ev.key === "Enter") loadChart(ev.target.value, curPeriod);
+});
+window.addEventListener("resize", () => { resizeCanvas(); drawChart(); });
+
+initSymbolChips();
+if (chartCache[curCode] && chartCache[curCode].periods) {
+  const firstP = chartCache[curCode].periods["60s"] ? "60s" : Object.keys(chartCache[curCode].periods)[0];
+  if (firstP) { curPeriod = firstP; applyChartData(chartCache[curCode].periods[firstP]); }
+}
+
+// 4. 今日持仓与观察池
+(function renderReview() {
+  const rv = DATA.review || {};
+  const acc = rv.account_summary || {};
+  const accTxt = acc.total_assets ? ` · 总资产 ¥${Number(acc.total_assets).toLocaleString()}（仓位 ${acc.position_pct || '-'}%）` : "";
+  const warnTxt = (rv.sync_warnings && rv.sync_warnings.length) ? " · ⚠️ 跨设备持仓差异已自动以快照为准" : "";
+  document.getElementById("pos-date-note").textContent = rv.latest_pos_date
+    ? `快照日：${rv.latest_pos_date}${accTxt} · 今日推送 ${rv.push_count || 0} 条${warnTxt}` : "未检测到 position_history.json";
+  const hBox = document.getElementById("holdings-box");
+  if (!rv.holdings || !rv.holdings.length) hBox.innerHTML = `<div class="empty">暂无持仓记录</div>`;
+  else {
+    const fmtPx = (v, dec) => (v != null && Number(v) > 0) ? Number(v).toFixed(dec) : "-";
+    const fmtMa = (label, val, px, dec) => {
+      if (val == null || Number(val) <= 0) return `<span style="color:#64748b">${label}:-</span>`;
+      const ok = px > 0 && px >= Number(val);
+      return `<span style="color:${ok ? '#22c55e' : '#ef4444'}">${label}:${Number(val).toFixed(dec)}</span>`;
+    };
+    hBox.innerHTML = `<table class="simple"><thead><tr><th>标的/仓位</th><th>数量</th><th>券商摊薄成本 / -8%参考</th><th>最新价 / 涨跌</th><th>浮盈 (峰值/回吐)</th><th>多周期MA55 &amp; 10日低</th><th>风控状态</th><th>看图</th></tr></thead><tbody>` +
+      rv.holdings.map(h => {
+        const d = String(h.symbol || "").replace(/\D/g, "");
+        const dec = (h.price || h.cost || 10) < 5 ? 3 : 2;
+        const costStr = fmtPx(h.cost, dec);
+        const stopStr = fmtPx(h.cost_stop_8, dec);
+        const wtStr = h.weight_pct > 0 ? ` · ${Number(h.weight_pct).toFixed(1)}%` : "";
+        const priceStr = fmtPx(h.price, dec);
+        const pctStr = h.pct != null ? `<span class="${h.pct >= 0 ? 'c-up' : 'c-down'}">${h.pct >= 0 ? '+' : ''}${Number(h.pct).toFixed(2)}%</span>` : "-";
+        let pnlStr = "-";
+        if (h.cost > 0 && h.price > 0) {
+          const pnl = (h.price - h.cost) * h.shares;
+          const pnlPct = ((h.price / h.cost) - 1) * 100;
+          const peakTxt = (h.peak_pnl_pct != null)
+            ? `<div style="font-size:11px;color:#94a3b8">峰${h.peak_pnl_pct >= 0 ? '+' : ''}${Number(h.peak_pnl_pct).toFixed(1)}% / 吐${Number(h.pullback_pct || 0).toFixed(1)}%</div>`
+            : "";
+          pnlStr = `<span class="${pnl >= 0 ? 'c-up' : 'c-down'}">${pnl >= 0 ? '+' : ''}${pnl.toFixed(0)} (${pnlPct >= 0 ? '+' : ''}${pnlPct.toFixed(1)}%)</span>${peakTxt}`;
+        }
+        const maHtml = `<div style="font-size:11.5px;line-height:1.45">${fmtMa('15m', h.ma55_15m, h.price, dec)} · ${fmtMa('60m', h.ma55_60m, h.price, dec)}<br>${fmtMa('日55', h.ma55_day, h.price, dec)} · ${fmtMa('10低', h.l10, h.price, dec)}</div>`;
+        const alerts = (h.risk_alerts && h.risk_alerts.length)
+          ? h.risk_alerts.map(a => `<span style="display:inline-block;margin:1px 3px 1px 0;padding:1px 5px;border-radius:4px;background:rgba(148,163,184,.16);font-size:11px">${esc(a)}</span>`).join("")
+          : `<span style="color:#22c55e;font-size:11.5px">🟢正常</span>`;
+        return `<tr><td><strong>${esc(h.name)}</strong> <span style="color:#94a3b8;font-size:11.5px">${esc(d)}${wtStr}</span></td><td>${h.shares}</td><td>${costStr}<div style="font-size:11px;color:#f59e0b">止:${stopStr}</div></td><td>${priceStr} ${pctStr}</td><td>${pnlStr}</td><td>${maHtml}</td><td>${alerts}</td><td><button class="chip" onclick="jumpToChart('${d}')">量价图</button></td></tr>`;
+      }).join("") + `</tbody></table>`;
+  }
+  const wBox = document.getElementById("watchlist-box");
+  document.getElementById("wl-note").textContent = `共 ${(rv.watchlist || []).length} 只`;
+  if (!rv.watchlist || !rv.watchlist.length) wBox.innerHTML = `<div class="empty">暂无观察池候选</div>`;
+  else {
+    wBox.innerHTML = `<table class="simple"><thead><tr><th>标的</th><th>代码</th><th>策略标签</th><th>看图</th></tr></thead><tbody>` +
+      rv.watchlist.map(w => {
+        const d = String(w.symbol || "").replace(/\D/g, "");
+        return `<tr><td><strong>${esc(w.name)}</strong></td><td>${esc(w.symbol)}</td><td>${esc(w.strategy || '-')}</td><td><button class="chip" onclick="jumpToChart('${d}')">量价图</button></td></tr>`;
+      }).join("") + `</tbody></table>`;
+  }
+  const cBox = document.getElementById("chi-box");
+  if (!rv.chi_pool || !rv.chi_pool.length) cBox.innerHTML = `<div class="empty">未加载到 chi_pool.json</div>`;
+  else {
+    cBox.innerHTML = `<div class="filter-bar">` +
+      rv.chi_pool.map(c => {
+        const d = String(c.symbol || "").replace(/\D/g, "");
+        return `<button class="chip" onclick="jumpToChart('${d}')"><strong>${esc(c.name)}</strong> ${esc(c.symbol)} ${c.theme ? '· ' + esc(c.theme) : ''}</button>`;
+      }).join("") + `</div>`;
+  }
+  // 4.1 F8-A 量化波段前瞻模拟账户
+  const f8Box = document.getElementById("f8a-box");
+  const f8 = rv.f8a || {};
+  if (!f8.last_date) {
+    f8Box.innerHTML = `<div class="empty">暂未生成 f8a_forward_state.json，请运行：<code>python forward_f8a_engine.py</code></div>`;
+  } else {
+    const modeTag = f8.in_throttle
+      ? `<span class="pill warn">防守档 · 限${f8.active_slots || 2}槽</span>`
+      : `<span class="pill ok">正常档 · 限${f8.active_slots || 5}槽</span>`;
+    const gateTag = f8.csi1000_above_ma20
+      ? `<span class="pill ok">中证1000&gt;MA20(开)</span>`
+      : `<span class="pill warn">中证1000≤MA20(关)</span>`;
+    document.getElementById("f8a-note").textContent = `最新日 ${f8.last_date} · 起始 ${f8.start_date || '-'} · 独立研究口径`;
+    const posEntries = Object.entries(f8.positions || {});
+    const posHtml = posEntries.length
+      ? `<table class="simple"><thead><tr><th>模拟持仓</th><th>入场/现价</th><th>浮盈</th><th>止损/MA55</th><th>状态</th></tr></thead><tbody>` +
+        posEntries.map(([sym, p]) => {
+          const d = String(sym).replace(/[^0-9]/g, "");
+          const pnl = Number(p.pnl_pct || 0);
+          return `<tr><td><button class="chip" onclick="jumpToChart('${d}')">${esc(p.name)} ${esc(d)}</button></td><td>${Number(p.entry_px).toFixed(2)} / ${Number(p.last_close).toFixed(2)}</td><td><span class="${pnl >= 0 ? 'c-up' : 'c-down'}">${pnl >= 0 ? '+' : ''}${pnl.toFixed(2)}%</span></td><td>${Number(p.sl_px || 0).toFixed(2)} / ${p.ma55 ? Number(p.ma55).toFixed(2) : '-'}</td><td>${p.pending_exit ? '🔴明日开盘卖' : `持有${p.hold_days || 0}天`}</td></tr>`;
+        }).join("") + `</tbody></table>`
+      : `<div style="font-size:12.5px;color:#64748b;padding:8px 0">当前模拟空仓（现金 ¥${Number(f8.cash || 0).toLocaleString()}）</div>`;
+    const pend = f8.pending_candidates || [];
+    const pendHtml = pend.length
+      ? `<div style="margin-top:10px;font-size:12.5px"><strong>明日锁定 Top2 候选：</strong> ` +
+        pend.map(c => {
+          const d = String(c.symbol || "").replace(/[^0-9]/g, "");
+          return `<button class="chip" onclick="jumpToChart('${d}')">${esc(c.name)} ${esc(d)} (${Number(c.pct) >= 0 ? '+' : ''}${Number(c.pct).toFixed(1)}%)</button>`;
+        }).join(" ") + `</div>`
+      : `<div style="margin-top:10px;font-size:12.5px;color:#64748b">明日 F8-A 候选：0 只${f8.csi1000_above_ma20 ? '' : '（中证1000门禁关闭）'}</div>`;
+    f8Box.innerHTML = `
+      <div class="filter-bar" style="margin-bottom:8px">
+        <span class="pill">净值 <strong>${Number(f8.nav || 1).toFixed(4)}</strong></span>
+        <span class="pill">回撤 <strong>${Number(f8.drawdown_pct || 0).toFixed(2)}%</strong></span>
+        ${modeTag} ${gateTag}
+        <span class="pill">已平仓 ${(f8.closed_trades || []).length} 笔</span>
+      </div>
+      ${posHtml}
+      ${pendHtml}
+    `;
+  }
+
+  // 4.2 D 强趋势观察池（Close <= MA20*1.15）
+  const dBox = document.getElementById("dtrend-box");
+  const dt = rv.d_trend || {};
+  const dPicks = dt.latest_picks || [];
+  const dStats = dt.stats || {};
+  if (dt.latest_date) {
+    const s5 = dStats.eval_5d_cnt ? ` · 5日后验(${dStats.eval_5d_cnt}笔): 均${dStats.avg_5d_pct >= 0 ? '+' : ''}${dStats.avg_5d_pct}% 胜${dStats.win_5d_pct}%` : "";
+    document.getElementById("dtrend-note").textContent = `最新日 ${dt.latest_date} · 共 ${dPicks.length} 只${s5}`;
+  }
+  if (!dPicks.length) {
+    dBox.innerHTML = `<div class="empty">${dt.latest_date ? `${dt.latest_date} 当日无满足 D 强趋势条件的标的` : '暂未生成 d_strong_trend_pool.json'}</div>`;
+  } else {
+    dBox.innerHTML = `<table class="simple"><thead><tr><th>标的</th><th>涨幅</th><th>量比/额</th><th>距MA20 / 60低</th><th>标签</th><th>看图</th></tr></thead><tbody>` +
+      dPicks.slice(0, 10).map(c => {
+        const d = String(c.symbol || "").replace(/[^0-9]/g, "");
+        const tag = c.also_in_f8a ? `<span class="pill ok">同时命中F8-A</span>` : `<span class="pill">强趋势D</span>`;
+        return `<tr><td><strong>${esc(c.name)}</strong> <span style="color:#94a3b8;font-size:11.5px">${esc(d)}</span></td><td class="c-up">+${Number(c.pct).toFixed(2)}%</td><td>${Number(c.vr20).toFixed(1)}x / ${Number(c.amt_yi).toFixed(1)}亿</td><td>+${Number(c.ma20_dist_pct).toFixed(1)}% / +${Number(c.low60_dist_pct).toFixed(1)}%</td><td>${tag}</td><td><button class="chip" onclick="jumpToChart('${d}')">量价图</button></td></tr>`;
+      }).join("") + `</tbody></table>`;
+  }
+})();
+
+function jumpToChart(code) {
+  document.querySelectorAll(".nav-tab").forEach(b => b.classList.toggle("active", b.dataset.tab === "kline"));
+  document.querySelectorAll(".panel").forEach(p => p.classList.toggle("active", p.id === "tab-kline"));
+  loadChart(code, curPeriod);
+}
+
+// 5. 数据源健康状态
+(function renderSources() {
+  const box = document.getElementById("sources-box");
+  const rows = DATA.sources || [];
+  if (!rows.length) { box.innerHTML = `<div class="empty">暂无数据源检测记录</div>`; return; }
+  box.innerHTML = `<table class="simple"><thead><tr><th>数据源</th><th>类型</th><th>状态</th><th>抓取条数</th><th>耗时</th><th>备注</th></tr></thead><tbody>` +
+    rows.map(s => {
+      const st = s.ok === true ? `<span class="status-ok">正常</span>`
+        : (s.ok === null ? `<span class="status-wait">待配置</span>` : `<span class="status-fail">异常</span>`);
+      return `<tr><td><strong>${esc(s.name)}</strong></td><td>${esc(s.type)}</td><td>${st}</td><td>${s.count}</td><td>${s.ms} ms</td><td>${esc(s.error || '-')}</td></tr>`;
+    }).join("") + `</tbody></table>`;
+})();
+</script>
+</body>
+</html>

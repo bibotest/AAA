@@ -439,13 +439,52 @@ def simulate_holding_v36(
     }
 
 
+def resolve_default_review_date(now_bj: datetime | None = None) -> str:
+    """按北京时间判定默认复盘交易日：未到 09:30 开盘或非交易日时，自动回退上一交易日。"""
+    from datetime import timedelta
+    now = now_bj if now_bj is not None else datetime.now(BJ_TZ)
+    if now.tzinfo is not None:
+        now = now.astimezone(BJ_TZ)
+    d = now.date()
+    d_str = d.strftime("%Y-%m-%d")
+    hm = now.hour * 100 + now.minute
+    try:
+        from aaa_core.trade_calendar import is_ashare_trading_day, prev_ashare_trading_day
+        try:
+            is_td = bool(is_ashare_trading_day(d))
+        except Exception:
+            is_td = bool(is_ashare_trading_day(d_str))
+        if is_td and hm >= 930:
+            return d_str
+        try:
+            prev_d = prev_ashare_trading_day(d)
+        except Exception:
+            prev_d = prev_ashare_trading_day(d_str)
+        prev_s = prev_d.strftime("%Y-%m-%d") if hasattr(prev_d, "strftime") else str(prev_d)[:10]
+        if prev_s >= d_str:
+            d_prev = d - timedelta(days=1)
+            try:
+                prev_d = prev_ashare_trading_day(d_prev)
+            except Exception:
+                prev_d = prev_ashare_trading_day(d_prev.strftime("%Y-%m-%d"))
+            prev_s = prev_d.strftime("%Y-%m-%d") if hasattr(prev_d, "strftime") else str(prev_d)[:10]
+        return prev_s
+    except Exception:
+        if d.weekday() < 5 and hm >= 930:
+            return d_str
+        cur = d - timedelta(days=1)
+        while cur.weekday() >= 5:
+            cur -= timedelta(days=1)
+        return cur.strftime("%Y-%m-%d")
+
+
 def fetch_today_zt_codes(
     trade_date: str | None = None,
     max_count: int = 15,
     min_amt_yi: float = 3.0,
 ) -> list[tuple[str, str]]:
     """拉取当日沪深非 ST 涨停精锐（成交额 >= 3 亿，连板高度优先、成交额次之，最多 15 只）。"""
-    date_ymd = (trade_date or datetime.now(BJ_TZ).strftime("%Y%m%d")).replace("-", "")[:8]
+    date_ymd = (trade_date or resolve_default_review_date()).replace("-", "")[:8]
     try:
         from aaa_core.sentiment_pool import _fetch_em_pool
         pool = _fetch_em_pool("getTopicZTPool", date_ymd, pagesize=300)
@@ -971,7 +1010,7 @@ def collect_target_codes(
                 c_hold += 1
     try:
         from aaa_core.position_history import get_prev_snapshot, get_day_snapshot
-        _today_d = datetime.now(BJ_TZ).strftime("%Y-%m-%d")
+        _today_d = resolve_default_review_date()
         _, _prev_s = get_prev_snapshot(_today_d)
         _cur_s = get_day_snapshot(_today_d)
         for _snap in (_prev_s, _cur_s):
@@ -1037,7 +1076,7 @@ def run_daily_minute_review(
     push_fn: Callable[[str, str], bool] | None = None,
 ) -> Path:
     """执行盘后分钟 K 拉取/复盘分析，默认本地留存 csv.gz 缓存并在当日重复执行时零网络复用。"""
-    today = target_date or datetime.now(BJ_TZ).strftime("%Y-%m-%d")
+    today = target_date or resolve_default_review_date()
     cache_dir = BASE_DIR / "minute_cache"
     cache_dir.mkdir(parents=True, exist_ok=True)
     mode_key = "full" if full_market else "core"
@@ -1438,8 +1477,9 @@ def main() -> None:
     ap.add_argument("--sleep", type=float, default=0.35, help="单只请求礼貌间隔秒数（默认 0.35）")
     ap.add_argument("--cleanup", action="store_true", help="分析完成后删除当日原始分钟缓存（默认保留）")
     ap.add_argument("--refresh", action="store_true", help="忽略本地缓存，强制重新拉取当日分钟数据")
+    ap.add_argument("--date", type=str, default=None, help="指定复盘交易日 YYYY-MM-DD（默认按北京时间，09:30 前回退上一交易日）")
     args = ap.parse_args()
-    run_daily_minute_review(full_market=args.full, keep_raw=(not args.cleanup), force_refresh=args.refresh, sleep_sec=args.sleep)
+    run_daily_minute_review(full_market=args.full, keep_raw=(not args.cleanup), force_refresh=args.refresh, sleep_sec=args.sleep, target_date=args.date)
 
 
 if __name__ == "__main__":
