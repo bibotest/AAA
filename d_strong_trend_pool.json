@@ -1,22 +1,22 @@
 {
   "version": "V4.2",
   "pool_name": "D 强趋势观察池（Close <= MA20×1.15 · 独立人工参考）",
-  "latest_date": "2026-12-24",
+  "latest_date": "2026-12-25",
   "csi1000_above_ma20": false,
   "latest_picks": [
     {
-      "symbol": "300307.SZ",
-      "tx_code": "sz300307",
-      "name": "慈星股份",
-      "signal_date": "2026-12-24",
-      "close": 21.2408,
-      "pct": 3.89,
-      "vr20": 1.61,
-      "amt_yi": 9.02,
-      "ma20_dist_pct": 10.15,
-      "low60_dist_pct": 48.41,
-      "score": 3.9461,
-      "also_in_f8a": false
+      "symbol": "000088.SZ",
+      "tx_code": "sz000088",
+      "name": "盐 田 港",
+      "signal_date": "2026-12-25",
+      "close": 47.7561,
+      "pct": 5.02,
+      "vr20": 2.34,
+      "amt_yi": 5.98,
+      "ma20_dist_pct": 11.11,
+      "low60_dist_pct": 19.95,
+      "score": 4.8127,
+      "also_in_f8a": true
     }
   ],
   "history": {
@@ -36,10 +36,26 @@
         "score": 3.9461,
         "also_in_f8a": false
       }
+    ],
+    "2026-12-25": [
+      {
+        "symbol": "000088.SZ",
+        "tx_code": "sz000088",
+        "name": "盐 田 港",
+        "signal_date": "2026-12-25",
+        "close": 47.7561,
+        "pct": 5.02,
+        "vr20": 2.34,
+        "amt_yi": 5.98,
+        "ma20_dist_pct": 11.11,
+        "low60_dist_pct": 19.95,
+        "score": 4.8127,
+        "also_in_f8a": true
+      }
     ]
   },
   "stats": {
-    "total_signals": 1,
+    "total_signals": 2,
     "eval_5d_cnt": 0,
     "avg_5d_pct": null,
     "win_5d_pct": null,

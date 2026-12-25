@@ -853,6 +853,64 @@ def _classify_stock_vol_pulse_action(
     return "观察", "缩量整理（暂观察）"
 
 
+def should_push_vol_pulse_alert(
+    event: Mapping[str, Any],
+    *,
+    quote: Mapping[str, Any] | None = None,
+    allow_pos_t: bool | None = None,
+    is_blocked: bool = False,
+    push_stock_observe: bool = False,
+) -> bool:
+    """判断量能脉冲事件是否值得微信推送：大盘/指数保留，个股/ETF 默认仅推加仓/正T点与反T点，静音纯观察。"""
+    sym = str(event.get("symbol") or "")
+    if (sym == MARKET_TOTAL_SYMBOL) or (sym in CORE_INDEX_NAMES):
+        return True
+    if push_stock_observe:
+        return True
+    action_tag, _ = _classify_stock_vol_pulse_action(
+        event, quote, allow_pos_t=allow_pos_t, is_blocked=is_blocked
+    )
+    return action_tag != "观察"
+
+
+def filter_vol_pulse_events_for_push(
+    events: Sequence[Mapping[str, Any]],
+    *,
+    quotes: Mapping[str, Mapping[str, Any]],
+    live_trend_state: Mapping[str, Mapping[str, Any]] | None = None,
+    wl_trend_map: Mapping[str, Mapping[str, Any]] | None = None,
+    blocked_fn: Callable[[str], bool] | None = None,
+    push_stock_observe: bool = False,
+) -> list[dict[str, Any]]:
+    """过滤拟推送的量能脉冲事件：1) 静音个股/ETF 纯观察；2) 同帧两市已触发同方向时抑制冗余单指数连发。"""
+    mkt_dirs = {
+        str(ev.get("direction") or "").upper()
+        for ev in events
+        if str(ev.get("symbol") or "") == MARKET_TOTAL_SYMBOL
+    }
+    out: list[dict[str, Any]] = []
+    for ev in events:
+        sym = str(ev.get("symbol") or "")
+        direction = str(ev.get("direction") or "").upper()
+        if sym in CORE_INDEX_NAMES and direction in mkt_dirs:
+            continue
+        ev_q = quotes.get(sym)
+        ev_st = (live_trend_state or {}).get(sym) or (wl_trend_map or {}).get(sym) or {}
+        ev_allow_pos = bool(ev_st.get("allow_pos_t")) if ev_st else None
+        ev_blocked = bool(blocked_fn(sym)) if blocked_fn else False
+        if not should_push_vol_pulse_alert(
+            ev,
+            quote=ev_q,
+            allow_pos_t=ev_allow_pos,
+            is_blocked=ev_blocked,
+            push_stock_observe=push_stock_observe,
+        ):
+            continue
+        out.append(dict(ev))
+    return out
+
+
+
 def format_vol_pulse_alert(
     event: Mapping[str, Any],
     *,

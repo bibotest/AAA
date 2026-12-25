@@ -45,6 +45,7 @@ from aaa_core.vol_pulse import (
     MARKET_TOTAL_SYMBOL,
     MONITORED_INDEX_CODES,
     VolPulseTracker,
+    filter_vol_pulse_events_for_push,
     format_vol_pulse_alert,
     format_vol_pulse_summary_block,
 )
@@ -1119,7 +1120,7 @@ def is_holding_t1_locked(
         return True, 0
     try:
         from aaa_core.position_history import get_sellable_shares, load_history
-        hist = history if history is not None else load_history()
+        hist = history if history is not None else load_history(os.path.join(BASE_DIR, "position_history.json"))
         sellable = get_sellable_shares(
             code, today_str, config_shares=cfg_sh, opened_date=opened, history=hist
         )
@@ -1649,7 +1650,7 @@ def _build_vol_pulse_config() -> AlertRuleConfig:
         shrink_slope_threshold=float(raw.get("shrink_slope_threshold", -3.0)),
         shrink_multiple_threshold=float(raw.get("shrink_multiple_threshold", 0.65)),
         match_mode=str(raw.get("match_mode", "AND")).upper(),
-        cooldown_minutes=int(raw.get("cooldown_minutes", 5)),
+        cooldown_minutes=int(raw.get("cooldown_minutes", 25)),
         cold_start_minutes=int(raw.get("cold_start_minutes", 5)),
         slope_window=int(raw.get("slope_window", 5)),
     )
@@ -2047,13 +2048,16 @@ def run_monitor_loop() -> None:
             )
         delta5_map = {code: update_5m_momentum(code, q["pct"], now_ts) for code, q in quotes.items()}
 
-        # 雷达 0：实时能量看板与缩转放脉冲监测（全量移植 ashare-volpulse：两市总成交 + 四大指数 + 持仓 + 观察池）
+        # 雷达 0：实时能量看板与缩转放脉冲监测（两市总成交 + 创业板/科创综指 + 持仓 + 有效未过期观察池）
         if vol_pulse_tracker is not None and vol_pulse_tracker.alert_engine.config.enabled:
             try:
+                _vp_raw_cfg = getattr(cfg, "VOL_PULSE_CONFIG", None) or {}
+                _vp_idx_allow = set(_vp_raw_cfg.get("index_symbols") or ("sz399006", "sh000680"))
+                _vp_push_obs = bool(_vp_raw_cfg.get("push_stock_observe", False))
                 vp_targets = (
-                    [(c, n) for c, n, _ in CORE_INDICES]
+                    [(c, n) for c, n, _ in CORE_INDICES if c in _vp_idx_allow]
                     + [(h["tx_code"], h["name"]) for h in HOLDINGS]
-                    + [(w["tx_code"], w["name"]) for w in (watchlist or [])]
+                    + ([(w["tx_code"], w["name"]) for w in (watchlist or [])] if wl_fresh else [])
                 )
                 vol_pulse_tracker.ensure_baselines([s for s, _ in vp_targets], today_str)
                 vp_events = vol_pulse_tracker.update_and_evaluate(
@@ -2066,9 +2070,29 @@ def run_monitor_loop() -> None:
                 mkt_vp = vol_pulse_tracker.latest_metrics.get(MARKET_TOTAL_SYMBOL)
                 if vp_events:
                     save_daily_state(daily_state)
+                vp_push_events = filter_vol_pulse_events_for_push(
+                    vp_events,
+                    quotes=quotes,
+                    live_trend_state=live_trend_state,
+                    wl_trend_map=wl_trend_map,
+                    blocked_fn=lambda s: blocked(daily_state, s),
+                    push_stock_observe=_vp_push_obs,
+                )
+                vp_push_keys = {(e["symbol"], e["direction"]) for e in vp_push_events}
                 for ev in vp_events:
                     ev_sym = ev["symbol"]
                     ev_q = quotes.get(ev_sym)
+                    log_signal(
+                        f"VOL_PULSE_{ev['direction']}",
+                        ev["symbol"],
+                        ev["name"],
+                        float(ev_q["price"]) if ev_q else 0.0,
+                        float(ev_q["vwap"]) if ev_q else 0.0,
+                        float(ev_q["pct"]) if ev_q else 0.0,
+                        ev["message"],
+                    )
+                    if (ev_sym, ev["direction"]) not in vp_push_keys:
+                        continue
                     ev_st = live_trend_state.get(ev_sym) or wl_trend_map.get(ev_sym) or {}
                     ev_allow_pos = bool(ev_st.get("allow_pos_t")) if ev_st else None
                     vp_title, vp_body = format_vol_pulse_alert(
@@ -2088,15 +2112,6 @@ def run_monitor_loop() -> None:
                             "window_multiple": ev["window_multiple"],
                             "is_shrink_to_expand": ev["is_shrink_to_expand"],
                         },
-                    )
-                    log_signal(
-                        f"VOL_PULSE_{ev['direction']}",
-                        ev["symbol"],
-                        ev["name"],
-                        float(ev_q["price"]) if ev_q else 0.0,
-                        float(ev_q["vwap"]) if ev_q else 0.0,
-                        float(ev_q["pct"]) if ev_q else 0.0,
-                        ev["message"],
                     )
             except Exception as _vp_exc:
                 print(f"[{now.strftime('%H:%M:%S')}] 量能脉冲雷达异常（已忽略）: {_vp_exc}", flush=True)

@@ -1,0 +1,112 @@
+{
+  "date": "2026-12-25",
+  "opening_sent": true,
+  "midday_sent": true,
+  "preclose_sent": true,
+  "postclose_min_done": false,
+  "stale_wl_warned": true,
+  "nga_auth_warned": false,
+  "broad_ma55_broken": true,
+  "overnight_major_bear": false,
+  "daily_new_cap_pct": 5.0,
+  "guard_hands": true,
+  "market_regime": "DEFENSE",
+  "major_news_log": [],
+  "holding_state": {
+    "sz300674": "RISK_BLOCK",
+    "sh588170": "RISK_BLOCK",
+    "sz159952": "NORMAL"
+  },
+  "watch_state": {},
+  "last_alert": {
+    "global_strong_radar": 1798178379.400167,
+    "hold_sz300674_stop": 1798162596.22901,
+    "sector_radar_BK1443": 1798162906.274828,
+    "sector_radar_BK1448": 1798162907.5025966,
+    "chi_pulse_sz000026": 1798162970.1532917,
+    "global_lbc_benchmark": 1798180265.1212018,
+    "sector_radar_BK1618": 1798163471.2755747,
+    "sector_radar_BK0578": 1798163472.230104,
+    "sector_radar_BK1359": 1798165924.150035,
+    "hold_sh588170_stop": 1798167171.9562726,
+    "sector_radar_BK1347": 1798177241.725225
+  },
+  "last_alert_price": {
+    "chi_pulse_sz000026": 33.12
+  },
+  "last_risk_stop_pct": {
+    "sz300674": -5.550660792951534,
+    "sh588170": -3.1207598371777556
+  },
+  "open_pos_t": {},
+  "open_rev_t": {},
+  "global_radar_seen": [
+    "000026",
+    "000721",
+    "000795",
+    "000888",
+    "002338",
+    "002439",
+    "002969",
+    "003029",
+    "003040",
+    "300456",
+    "600120",
+    "603122",
+    "603200",
+    "603232"
+  ],
+  "allocated_cash_pct": 0.0,
+  "cls_last_id": 0,
+  "jin10_last_id": "",
+  "nga_last_pid": 0,
+  "checked_60m": [
+    1030,
+    1130,
+    1400,
+    1500
+  ],
+  "checked_15m": [
+    945,
+    1000,
+    1015,
+    1030,
+    1045,
+    1100,
+    1115,
+    1130,
+    1315,
+    1330,
+    1345,
+    1400,
+    1415,
+    1445,
+    1500
+  ],
+  "vol_pulse_cooldowns": {
+    "sz300674:SURGE": 1798176796.5113773,
+    "sz159952:SURGE": 1798180824.5569513,
+    "sz002617:SURGE": 1798178374.7870126,
+    "sz002617:SHRINK": 1798181329.8881717,
+    "sh588170:SHRINK": 1798179690.742245,
+    "sz399006:SURGE": 1798178312.0638235,
+    "MARKET_TOTAL:SURGE": 1798178246.0616992,
+    "sh000001:SURGE": 1798180954.0809424,
+    "sz399001:SURGE": 1798178246.0616992,
+    "sh688498:SURGE": 1798180890.5552201,
+    "sz300674:SHRINK": 1798181456.774592,
+    "sh688498:SHRINK": 1798179880.1384134,
+    "sh588170:SURGE": 1798181142.028374,
+    "sz399006:SHRINK": 1798176176.3625805,
+    "sh000680:SHRINK": 1798179945.5136087,
+    "sz159952:SHRINK": 1798181392.6094341,
+    "MARKET_TOTAL:SHRINK": 1798166917.5718799,
+    "sh000001:SHRINK": 1798166917.5718799,
+    "sz399001:SHRINK": 1798166917.5718799,
+    "sh000680:SURGE": 1798180890.5552201
+  },
+  "structure_locks": {},
+  "chi_rotation": {
+    "chi_rot_2026-12-25_sz300674_sz300508": {}
+  }
+}

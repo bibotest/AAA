@@ -17,7 +17,7 @@
     "profit_lock": null
   },
   "start_date": "2026-12-23",
-  "last_date": "2026-12-24",
+  "last_date": "2026-12-25",
   "initial_capital": 100000.0,
   "cash": 100000.0,
   "equity": 100000.0,
@@ -42,6 +42,16 @@
     },
     {
       "date": "2026-12-24",
+      "nav": 1.0,
+      "equity": 100000.0,
+      "cash": 100000.0,
+      "positions_cnt": 0,
+      "drawdown_pct": 0.0,
+      "in_throttle": false,
+      "active_slots": 5
+    },
+    {
+      "date": "2026-12-25",
       "nav": 1.0,
       "equity": 100000.0,
       "cash": 100000.0,

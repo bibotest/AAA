@@ -20,8 +20,10 @@ from aaa_core.vol_pulse import (
     compute_ols_slope,
     dt_to_minute_index_and_elapsed,
     evaluate_energy,
+    filter_vol_pulse_events_for_push,
     format_vol_pulse_alert,
     format_vol_pulse_summary_block,
+    should_push_vol_pulse_alert,
     hhmm_to_minute_index,
     minute_index_to_label,
     parse_eastmoney_trends2_payload,
@@ -335,6 +337,30 @@ class VolPulseTest(unittest.TestCase):
         )
         self.assertIn("反T点", t3)
         self.assertIn("高位缩量滞涨", b3)
+
+    def test_vol_pulse_noise_filtering_and_market_dedup(self):
+        quotes = {
+            "sh588170": {"price": 0.710, "vwap": 0.720, "pct": -3.50},
+            "sz300674": {"price": 23.20, "vwap": 22.95, "pct": 2.20},
+        }
+        obs_ev = {"symbol": "sh588170", "name": "科创半导ETF", "direction": "SURGE", "slope": 12.0, "window_multiple": 2.1}
+        act_ev = {"symbol": "sz300674", "name": "宇信科技", "direction": "SURGE", "slope": 10.0, "window_multiple": 2.2}
+        mkt_ev = {"symbol": MARKET_TOTAL_SYMBOL, "name": "沪深两市", "direction": "SURGE", "slope": 10.0, "window_multiple": 1.6}
+        cyb_ev = {"symbol": "sz399006", "name": "创业板指", "direction": "SURGE", "slope": 12.0, "window_multiple": 1.7}
+
+        self.assertFalse(should_push_vol_pulse_alert(obs_ev, quote=quotes["sh588170"], allow_pos_t=False, is_blocked=True))
+        self.assertTrue(should_push_vol_pulse_alert(act_ev, quote=quotes["sz300674"], allow_pos_t=True, is_blocked=False))
+
+        kept = filter_vol_pulse_events_for_push(
+            [mkt_ev, cyb_ev, obs_ev, act_ev],
+            quotes=quotes,
+            live_trend_state={"sz300674": {"allow_pos_t": True}, "sh588170": {"allow_pos_t": False}},
+            blocked_fn=lambda s: s == "sh588170",
+        )
+        self.assertEqual([e["symbol"] for e in kept], [MARKET_TOTAL_SYMBOL, "sz300674"])
+
+        kept_idx = filter_vol_pulse_events_for_push([cyb_ev], quotes=quotes)
+        self.assertEqual([e["symbol"] for e in kept_idx], ["sz399006"])
 
 
 if __name__ == "__main__":
