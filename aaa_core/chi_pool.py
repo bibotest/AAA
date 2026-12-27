@@ -88,7 +88,8 @@ def format_chi_auction_block(
         return ""
     plan = rotation_plan(data, today_str)
     upd = data.get("updated_date", "")
-    show_action = not today_str or not upd or today_str == upd
+    active_date = (data.get("session") or {}).get("date", upd)
+    show_action = not today_str or not active_date or today_str == active_date
     rows: list[tuple[float, str]] = []
     certain_names: list[str] = []
     snap = auction_snap or {}
@@ -101,7 +102,9 @@ def format_chi_auction_block(
         traj = describe_auction_fn(snap.get(code, {}), gap) if describe_auction_fn else ""
         traj_weak = ("回落" in traj) or ("走弱" in traj)
         style = s.get("style", "")
-        if plan and code == plan.source:
+        if style == "observe_only":
+            guard = "[专项观察·不发通用买点]" if show_action else "[计划已到期·仅观察]"
+        elif plan and code == plan.source:
             guard = "[轮动来源·只观察冲高与回落]"
         elif plan and code == plan.target:
             guard = "[轮动目标·等盘中承接确认]"

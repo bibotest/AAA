@@ -35,7 +35,7 @@ from datetime import datetime, timedelta, timezone
 
 import certifi
 import config as cfg
-from aaa_core import t_alerts
+from aaa_core import t_alerts, chi_session
 from aaa_core.paths import runtime_path, state_path
 from aaa_core.market_close import cached_close
 from aaa_core.push_layout import mobile_markdown, dual_track_lines, market_lines, broad_lines
@@ -1052,6 +1052,30 @@ def quote_tick(q: dict, now: datetime) -> datetime | None:
     return tick if 930 <= hm <= 1130 or 1300 <= hm <= 1500 else None
 
 
+def notify_chi_session(state, plan, quotes, now):
+    """开盘预期、板块与持仓观察各自去重，推送失败保留重试机会。"""
+    if not plan or state.get("date") != plan["date"]:
+        return
+    mem = state.setdefault("chi_session", {})
+    before = mem.copy()
+    alerts = chi_session.events(
+        plan, quotes, now, mem, state["last_alert"], blocked(state, plan["dip_watch"]),
+        state.get("market_regime") == "DEFENSE" or is_broad_market_broken(state)[0],
+    )
+    if before != mem:
+        save_daily_state(state)
+    for key, code, title, body in alerts:
+        if key.startswith("CHI_CYBER_"):
+            code = "CYBER"
+        q = quotes.get(code) or {}
+        meta = {"signal_type": key, "code": code, "date": plan["date"], "price": q.get("price")}
+        if push_wechat(f"【池哥哥观察】{title}", body, meta=meta):
+            mark_alert_sent(state, key)
+            name = "网安样本" if code == "CYBER" else ("维宏股份" if code == plan["dip_watch"] else "恒宝股份")
+            log_signal(key, code, name, q.get("price") or 0, q.get("vwap") or 0,
+                       q.get("pct") or 0, title)
+
+
 def notify_rotation(state: dict, plan: RotationPlan, quotes: dict, now: datetime) -> None:
     """仅使用当日有效行情。无效均价不参与判断，发送失败不占用其他提醒。"""
     if state.get("date") != plan.day or now.date().isoformat() != plan.day:
@@ -1458,7 +1482,11 @@ def premarket_report(today: str, baselines: dict, *, preview: bool) -> tuple[str
             pre_notes.append('🚨 恐慌雷达触发')
         if pre_notes:
             sections.append('｜'.join(pre_notes))
-    plan = rotation_plan(load_chi_pool(), today)
+    chi_data = load_chi_pool()
+    session = chi_session.active(chi_data, today)
+    if session:
+        sections.append(chi_session.overview(session))
+    plan = rotation_plan(chi_data, today)
     if plan:
         sections.append(plan.overview())
     sections.append('### 固定持仓 · 结构与仓位')
@@ -1479,6 +1507,7 @@ def premarket_report(today: str, baselines: dict, *, preview: bool) -> tuple[str
         action = (
             f"昨日破位，暂停低吸（反抽无力防守减{cut_third:.0f}%）" if box['broken'] else
             f"09:30–10:30水下模拟观察（限≤5%）｜遇压兑现{cut_third:.0f}%" if box['rebound'] else
+            "宽基防守，水下回稳仅观察，暂停常规正T" if session and h['tx_code'] == session['dip_watch'] and infer_broad_ma55_broken_from_baselines(baselines)[0] else
             f"常规正T条件满足（单次5%~8%）" if s.get('allow_pos_t') else
             f"普通正T暂停（深跌≤{WEAK_DIP_PCT:.1f}%企稳才发≤5%观察）"
         )
@@ -1670,7 +1699,7 @@ def run_monitor_loop() -> None:
     postclose_min_running = False
     started = datetime.now(BJ_TZ)
     print(f'[{started:%Y-%m-%d %H:%M:%S}] 分钟级盯盘 V3.4 已启动', flush=True)
-    if started.weekday() >= 5 or not (910 <= started.hour * 100 + started.minute < 925):
+    if "--quiet-start" not in sys.argv and (started.weekday() >= 5 or not (910 <= started.hour * 100 + started.minute < 925)):
         push_wechat('分钟级盯盘 V3.4 已启动', '监控进程已启动，结构预警与模拟观察共用微信通道。')
 
     while True:
@@ -1779,6 +1808,9 @@ def run_monitor_loop() -> None:
         chi_data = load_chi_pool()
         chi_stocks = get_chi_stocks(data=chi_data)
         rotation = rotation_plan(chi_data, today_str)
+        session = chi_session.active(chi_data, today_str)
+        session_codes = [*session["cyber"], session["robot"]] if session else []
+        observe_only = {s["tx_code"] for s in chi_stocks if s.get("style") == "observe_only"}
         chi_map = {s["tx_code"]: s for s in chi_stocks}
         name_map = {h["tx_code"]: h["name"] for h in HOLDINGS}
         for w in watchlist:
@@ -1790,6 +1822,7 @@ def run_monitor_loop() -> None:
             + [h["tx_code"] for h in HOLDINGS]
             + [w["tx_code"] for w in watchlist]
             + [cs["tx_code"] for cs in chi_stocks]
+            + session_codes
             + list(trend_baselines.keys())
             + [x[0] for x in NATIONAL_TEAM_ETFS]
             + [s[0] for s in SECTORS]
@@ -1860,6 +1893,9 @@ def run_monitor_loop() -> None:
                 )
                 if deferred == "DIP":
                     deferred_dips.add(code)
+
+        if session and 925 <= hm <= 1500:
+            notify_chi_session(daily_state, session, quotes, datetime.now(BJ_TZ))
 
         # 固定节点 1：09:25 ~ 09:35 竞价作战表（V3.9：新开仓上限 + 竞价占昨比 + 可做/只盯/放弃分层）
         ready_holds = sum(1 for h in HOLDINGS if quotes.get(h["tx_code"], {}).get("open", 0) > 0)
@@ -1980,6 +2016,9 @@ def run_monitor_loop() -> None:
                     code, tag, q = w["tx_code"], w.get("tag", ""), quotes.get(w["tx_code"])
                     tier_lbl = w.get("tier_label", tag)
                     pos_s = w.get("suggested_pos", "建议首仓≤10%")
+                    if code in observe_only:
+                        daily_state["watch_state"][code] = "WATCH_ONLY"
+                        continue
                     state = 'WATCH_ONLY' if blocked(daily_state, code) else evaluate_watch_gate(w, q)
                     final_st = "WATCH_ONLY" if state == "PENDING" else state
                     daily_state["watch_state"][code] = final_st
@@ -2601,6 +2640,8 @@ def run_monitor_loop() -> None:
         if wl_fresh and hm <= 1445:
             for w in watchlist:
                 code, name = w["tx_code"], w["name"]
+                if code in observe_only:
+                    continue
                 tag, tier = w.get("tag", ""), w.get("tier", "")
                 tier_lbl = w.get("tier_label", tag)
                 pos_s = w.get("suggested_pos", "建议首仓≤10%")
@@ -2690,6 +2731,8 @@ def run_monitor_loop() -> None:
             _chi_defense_block = (daily_state.get("market_regime") == "DEFENSE") or is_broad_market_broken(daily_state)[0]
             for cs in chi_stocks:
                 code, name = cs["tx_code"], cs["name"]
+                if code in observe_only:
+                    continue
                 # 轮动标的单独观察，避免普通池在兑现与等承接阶段同时提示买入。
                 if rotation and code in (rotation.source, rotation.target):
                     continue
