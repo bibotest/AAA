@@ -1,0 +1,81 @@
+{
+  "date": "2026-12-28",
+  "opening_sent": true,
+  "midday_sent": false,
+  "preclose_sent": true,
+  "postclose_min_done": false,
+  "stale_wl_warned": false,
+  "nga_auth_warned": false,
+  "broad_ma55_broken": true,
+  "overnight_major_bear": false,
+  "daily_new_cap_pct": 5.0,
+  "guard_hands": true,
+  "market_regime": "DEFENSE",
+  "major_news_log": [],
+  "holding_state": {
+    "sz300508": "RISK_BLOCK"
+  },
+  "watch_state": {
+    "sh600410": "WATCH_ONLY",
+    "sz000768": "ALLOW_BUY"
+  },
+  "last_alert": {
+    "global_lbc_benchmark": 1798422319.052082,
+    "nt_etf_surge": 1798422380.26684,
+    "hold_sz300508_stop": 1798422381.6276045,
+    "global_strong_radar": 1798439771.58086
+  },
+  "last_alert_price": {},
+  "last_risk_stop_pct": {
+    "sz300508": -5.6533250272543185
+  },
+  "open_pos_t": {},
+  "open_rev_t": {},
+  "global_radar_seen": [
+    "000888",
+    "003006",
+    "600392",
+    "603906"
+  ],
+  "allocated_cash_pct": 0.0,
+  "cls_last_id": 0,
+  "jin10_last_id": "",
+  "nga_last_pid": 0,
+  "checked_60m": [
+    1030,
+    1130,
+    1400
+  ],
+  "checked_15m": [
+    945,
+    1000,
+    1015,
+    1030,
+    1045,
+    1100,
+    1115,
+    1130,
+    1315,
+    1330,
+    1345,
+    1400,
+    1415,
+    1430,
+    1445
+  ],
+  "vol_pulse_cooldowns": {
+    "sh600410:SURGE": 1798437925.7088294,
+    "sz300508:SURGE": 1798434332.3185804,
+    "sh600410:SHRINK": 1798435019.2631965,
+    "sz000768:SHRINK": 1798439191.0937028,
+    "sz300508:SHRINK": 1798439067.4268367,
+    "sz000768:SURGE": 1798437925.7088294,
+    "MARKET_TOTAL:SURGE": 1798434332.3185804,
+    "sz399006:SURGE": 1798434332.3185804,
+    "sh000680:SURGE": 1798424302.6238875,
+    "sz399006:SHRINK": 1798426064.3474894,
+    "sh000680:SHRINK": 1798426064.3474894,
+    "MARKET_TOTAL:SHRINK": 1798426138.4051232
+  },
+  "structure_locks": {}
+}
