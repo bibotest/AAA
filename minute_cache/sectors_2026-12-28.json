@@ -1,0 +1,145 @@
+[
+  {
+    "code": "BK1592",
+    "name": "通信线缆及配套",
+    "type": "行业",
+    "pct": 5.13,
+    "amt_yi": 125.80895083,
+    "leaders": [
+      {
+        "code": "688635",
+        "name": "长进光子",
+        "pct": 20.0,
+        "amt_yi": 4.38044339,
+        "is_leader": true
+      },
+      {
+        "code": "002491",
+        "name": "通鼎互联",
+        "pct": 10.01,
+        "amt_yi": 8.760192164700001,
+        "is_leader": false
+      },
+      {
+        "code": "600105",
+        "name": "永鼎股份",
+        "pct": 10.01,
+        "amt_yi": 25.25186788,
+        "is_leader": false
+      }
+    ]
+  },
+  {
+    "code": "BK1518",
+    "name": "种子",
+    "type": "行业",
+    "pct": 3.08,
+    "amt_yi": 16.13907568,
+    "leaders": [
+      {
+        "code": "600371",
+        "name": "万向德农",
+        "pct": 9.98,
+        "amt_yi": 3.04654921,
+        "is_leader": true
+      },
+      {
+        "code": "300189",
+        "name": "神农种业",
+        "pct": 2.52,
+        "amt_yi": 3.7033153507999996,
+        "is_leader": false
+      }
+    ]
+  },
+  {
+    "code": "BK1462",
+    "name": "玻纤制造",
+    "type": "行业",
+    "pct": 3.04,
+    "amt_yi": 44.3704655,
+    "leaders": [
+      {
+        "code": "301526",
+        "name": "国际复材",
+        "pct": 2.77,
+        "amt_yi": 11.2648022761,
+        "is_leader": true
+      },
+      {
+        "code": "600176",
+        "name": "中国巨石",
+        "pct": 2.36,
+        "amt_yi": 19.98002325,
+        "is_leader": false
+      },
+      {
+        "code": "002080",
+        "name": "中材科技",
+        "pct": 1.63,
+        "amt_yi": 6.8187972678,
+        "is_leader": false
+      }
+    ]
+  },
+  {
+    "code": "BK1401",
+    "name": "纺织服装设备",
+    "type": "行业",
+    "pct": 2.58,
+    "amt_yi": 16.72647489,
+    "leaders": [
+      {
+        "code": "600843",
+        "name": "上工申贝",
+        "pct": 5.06,
+        "amt_yi": 3.44844397,
+        "is_leader": true
+      },
+      {
+        "code": "300307",
+        "name": "慈星股份",
+        "pct": -0.59,
+        "amt_yi": 3.91324789,
+        "is_leader": false
+      },
+      {
+        "code": "603337",
+        "name": "杰克科技",
+        "pct": -2.43,
+        "amt_yi": 3.36608672,
+        "is_leader": false
+      }
+    ]
+  },
+  {
+    "code": "BK1395",
+    "name": "机床工具",
+    "type": "行业",
+    "pct": 2.56,
+    "amt_yi": 95.49157284,
+    "leaders": [
+      {
+        "code": "000837",
+        "name": "秦川机床",
+        "pct": 10.01,
+        "amt_yi": 27.7697434512,
+        "is_leader": true
+      },
+      {
+        "code": "002520",
+        "name": "日发精机",
+        "pct": 9.99,
+        "amt_yi": 3.9092453144,
+        "is_leader": false
+      },
+      {
+        "code": "002903",
+        "name": "宇环数控",
+        "pct": 5.14,
+        "amt_yi": 6.456673508400001,
+        "is_leader": false
+      }
+    ]
+  }
+]

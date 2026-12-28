@@ -1,0 +1,27 @@
+{
+  "date": "2026-12-28",
+  "bull_env": false,
+  "relay_friendly": true,
+  "items": [
+    {
+      "tx_code": "sz002491",
+      "name": "通鼎互联",
+      "tag": "核心急跌B反",
+      "tier": "CORE_B_REBOUND",
+      "tier_label": "V3.5·核心急跌B反",
+      "ma55_dist": -11.35,
+      "suggested_pos": "弱市轻仓 ≤8%（可优先由弱势旧仓置换）",
+      "relay_gate": "NORMAL"
+    },
+    {
+      "tx_code": "sh600895",
+      "name": "张江高科",
+      "tag": "龙回头缩量踩线",
+      "tier": "DRAGON_PULLBACK",
+      "tier_label": "V3.5·龙回头缩量踩线",
+      "ma55_dist": 7.94,
+      "suggested_pos": "弱市轻仓 ≤8%（可优先由弱势旧仓置换）",
+      "relay_gate": "NORMAL"
+    }
+  ]
+}

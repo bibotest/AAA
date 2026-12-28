@@ -252,5 +252,56 @@
         "cost": 66.835
       }
     }
+  },
+  "2026-12-28": {
+    "source": "broker_statement_2026-12-28",
+    "confirmed": true,
+    "note": "金元证券(**7699) + 中天国富(**0335) 2026-12-28 收盘合并实盘快照（今日分5笔加仓维宏股份2600股至4700股，另含中天国富智领发债10张/1000元）",
+    "total_assets": 340016.38,
+    "market_value": 293387.0,
+    "cash": 46629.38,
+    "position_pct": 86.0,
+    "daily_pnl": -4953.15,
+    "accounts": {
+      "金元证券(**7699)": {
+        "total_assets": 202655.02,
+        "market_value": 161746.0,
+        "cash": 40909.02,
+        "position_pct": 79.8,
+        "daily_pnl": -2415.53,
+        "positions": {
+          "sz300508": {
+            "name": "维宏股份",
+            "shares": 2600,
+            "available": 2600,
+            "cost": 64.156
+          }
+        }
+      },
+      "中天国富(**0335)": {
+        "total_assets": 137361.36,
+        "market_value": 131641.0,
+        "cash": 5720.36,
+        "position_pct": 95.8,
+        "daily_pnl": -2537.62,
+        "positions": {
+          "sz300508": {
+            "name": "维宏股份",
+            "shares": 2100,
+            "available": 2100,
+            "cost": 64.784
+          }
+        }
+      }
+    },
+    "positions": {
+      "sz300508": {
+        "name": "维宏股份",
+        "shares": 4700,
+        "weight_pct": 85.99,
+        "opened_date": "2026-12-25",
+        "cost": 64.437
+      }
+    }
   }
 }

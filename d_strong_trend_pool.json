@@ -1,24 +1,9 @@
 {
   "version": "V4.2",
   "pool_name": "D 强趋势观察池（Close <= MA20×1.15 · 独立人工参考）",
-  "latest_date": "2026-12-25",
+  "latest_date": "2026-12-28",
   "csi1000_above_ma20": false,
-  "latest_picks": [
-    {
-      "symbol": "000088.SZ",
-      "tx_code": "sz000088",
-      "name": "盐 田 港",
-      "signal_date": "2026-12-25",
-      "close": 47.7561,
-      "pct": 5.02,
-      "vr20": 2.34,
-      "amt_yi": 5.98,
-      "ma20_dist_pct": 11.11,
-      "low60_dist_pct": 19.95,
-      "score": 4.8127,
-      "also_in_f8a": true
-    }
-  ],
+  "latest_picks": [],
   "history": {
     "2026-12-23": [],
     "2026-12-24": [
@@ -52,7 +37,8 @@
         "score": 4.8127,
         "also_in_f8a": true
       }
-    ]
+    ],
+    "2026-12-28": []
   },
   "stats": {
     "total_signals": 2,
