@@ -1,9 +1,24 @@
 {
   "version": "V4.2",
   "pool_name": "D 强趋势观察池（Close <= MA20×1.15 · 独立人工参考）",
-  "latest_date": "2026-12-28",
+  "latest_date": "2026-12-29",
   "csi1000_above_ma20": false,
-  "latest_picks": [],
+  "latest_picks": [
+    {
+      "symbol": "600998.SH",
+      "tx_code": "sh600998",
+      "name": "九州通",
+      "signal_date": "2026-12-29",
+      "close": 18.4286,
+      "pct": 3.13,
+      "vr20": 1.64,
+      "amt_yi": 3.91,
+      "ma20_dist_pct": 2.34,
+      "low60_dist_pct": 11.99,
+      "score": 3.8973,
+      "also_in_f8a": true
+    }
+  ],
   "history": {
     "2026-12-23": [],
     "2026-12-24": [
@@ -38,10 +53,26 @@
         "also_in_f8a": true
       }
     ],
-    "2026-12-28": []
+    "2026-12-28": [],
+    "2026-12-29": [
+      {
+        "symbol": "600998.SH",
+        "tx_code": "sh600998",
+        "name": "九州通",
+        "signal_date": "2026-12-29",
+        "close": 18.4286,
+        "pct": 3.13,
+        "vr20": 1.64,
+        "amt_yi": 3.91,
+        "ma20_dist_pct": 2.34,
+        "low60_dist_pct": 11.99,
+        "score": 3.8973,
+        "also_in_f8a": true
+      }
+    ]
   },
   "stats": {
-    "total_signals": 2,
+    "total_signals": 3,
     "eval_5d_cnt": 0,
     "avg_5d_pct": null,
     "win_5d_pct": null,

@@ -1,0 +1,27 @@
+{
+  "date": "2026-12-29",
+  "bull_env": false,
+  "relay_friendly": true,
+  "items": [
+    {
+      "tx_code": "sz002242",
+      "name": "九阳股份",
+      "tag": "核心急跌B反",
+      "tier": "CORE_B_REBOUND",
+      "tier_label": "V3.5·核心急跌B反",
+      "ma55_dist": -11.83,
+      "suggested_pos": "弱市轻仓 ≤8%（可优先由弱势旧仓置换）",
+      "relay_gate": "NORMAL"
+    },
+    {
+      "tx_code": "sh688137",
+      "name": "近岸蛋白",
+      "tag": "龙回头缩量踩线+核心急跌B反",
+      "tier": "DRAGON_PULLBACK",
+      "tier_label": "V3.5·龙回头缩量踩线",
+      "ma55_dist": -4.61,
+      "suggested_pos": "弱市轻仓 ≤8%（可优先由弱势旧仓置换）",
+      "relay_gate": "NORMAL"
+    }
+  ]
+}

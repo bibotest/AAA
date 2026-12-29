@@ -303,5 +303,49 @@
         "cost": 64.437
       }
     }
+  },
+  "2026-12-29": {
+    "source": "broker_statement_2026-12-29",
+    "confirmed": true,
+    "note": "金元证券(**7699) + 中天国富(**0335) 2026-12-29 收盘合并实盘快照（09:32~10:00分批清仓维宏股份4700股均价65.849；14:44中天新开神州信息1300股@14.700；另含中天国富智领发债10张/1000元）",
+    "total_assets": 356976.75,
+    "market_value": 20162.0,
+    "cash": 336814.25,
+    "position_pct": 5.4,
+    "daily_pnl": 17148.81,
+    "accounts": {
+      "金元证券(**7699)": {
+        "total_assets": 211859.49,
+        "market_value": 0.0,
+        "cash": 211859.49,
+        "position_pct": 0.0,
+        "daily_pnl": 9305.0,
+        "positions": {}
+      },
+      "中天国富(**0335)": {
+        "total_assets": 145117.26,
+        "market_value": 20162.0,
+        "cash": 124954.76,
+        "position_pct": 13.9,
+        "daily_pnl": 7843.81,
+        "positions": {
+          "sz000555": {
+            "name": "神州信息",
+            "shares": 1300,
+            "available": 0,
+            "cost": 14.704
+          }
+        }
+      }
+    },
+    "positions": {
+      "sz000555": {
+        "name": "神州信息",
+        "shares": 1300,
+        "weight_pct": 5.37,
+        "opened_date": "2026-12-29",
+        "cost": 14.704
+      }
+    }
   }
 }

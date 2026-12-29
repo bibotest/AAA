@@ -362,6 +362,17 @@ class VolPulseTest(unittest.TestCase):
         kept_idx = filter_vol_pulse_events_for_push([cyb_ev], quotes=quotes)
         self.assertEqual([e["symbol"] for e in kept_idx], ["sz399006"])
 
+        # 涨停封板静音（如通鼎互联 +9.99% 封板），但 20cm 未涨停（如维宏 +8.25%）仍保留
+        sealed_q = {"price": 13.54, "vwap": 13.00, "pct": 9.99, "high": 13.54}
+        open_20cm_q = {"price": 67.34, "vwap": 65.45, "pct": 8.25, "high": 69.69}
+        sealed_ev = {"symbol": "sz002491", "name": "通鼎互联", "direction": "SHRINK", "slope": -12.0, "window_multiple": 0.40}
+        weihong_ev = {"symbol": "sz300508", "name": "维宏股份", "direction": "SURGE", "slope": 20.0, "window_multiple": 1.60}
+        self.assertFalse(should_push_vol_pulse_alert(sealed_ev, quote=sealed_q, allow_pos_t=True))
+        self.assertTrue(should_push_vol_pulse_alert(weihong_ev, quote=open_20cm_q, allow_pos_t=True))
+        # 炸板（现价低于日高或卖一有挂单）不静音
+        broken_q = {"price": 13.54, "vwap": 13.00, "pct": 9.99, "ask1": 13.54}
+        self.assertTrue(should_push_vol_pulse_alert(sealed_ev, quote=broken_q, allow_pos_t=True))
+
 
 if __name__ == "__main__":
     unittest.main()

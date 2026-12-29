@@ -853,6 +853,40 @@ def _classify_stock_vol_pulse_action(
     return "观察", "缩量整理（暂观察）"
 
 
+def _is_limit_up_sealed(symbol: str, quote: Mapping[str, Any] | None) -> bool:
+    """判断个股是否处于涨停封板状态（仅用于静音无意义的封板缩/放量反T推送）。"""
+    if not quote:
+        return False
+    sym = str(symbol or "").lower()
+    if sym.startswith(("sh51", "sh56", "sh58", "sz15", "sz16")):
+        return False
+    pct = float(quote["pct"]) if _is_valid_num(quote.get("pct")) else 0.0
+    price = float(quote["price"]) if _is_valid_num(quote.get("price")) else 0.0
+    if sym.startswith(("sz30", "sh688", "sh689")):
+        threshold = 19.6
+    elif sym.startswith("bj"):
+        threshold = 29.6
+    else:
+        threshold = 9.6
+
+    limit_up = quote.get("limit_up")
+    if _is_valid_num(limit_up) and float(limit_up) > 0 and price > 0:
+        at_limit = price >= float(limit_up) - 0.011
+    else:
+        at_limit = pct >= threshold
+    if not at_limit:
+        return False
+
+    if _is_valid_num(quote.get("ask1")):
+        return float(quote["ask1"]) <= 0.0
+    if _is_valid_num(quote.get("ask1_vol")):
+        return float(quote["ask1_vol"]) <= 0.0
+    high = quote.get("high")
+    if _is_valid_num(high) and float(high) > 0 and price > 0:
+        return price >= float(high) - 0.011
+    return True
+
+
 def should_push_vol_pulse_alert(
     event: Mapping[str, Any],
     *,
@@ -861,12 +895,14 @@ def should_push_vol_pulse_alert(
     is_blocked: bool = False,
     push_stock_observe: bool = False,
 ) -> bool:
-    """判断量能脉冲事件是否值得微信推送：大盘/指数保留，个股/ETF 默认仅推加仓/正T点与反T点，静音纯观察。"""
+    """判断量能脉冲事件是否值得微信推送：大盘/指数保留，个股/ETF 默认仅推加仓/正T点与反T点，静音纯观察及涨停封板。"""
     sym = str(event.get("symbol") or "")
     if (sym == MARKET_TOTAL_SYMBOL) or (sym in CORE_INDEX_NAMES):
         return True
     if push_stock_observe:
         return True
+    if _is_limit_up_sealed(sym, quote):
+        return False
     action_tag, _ = _classify_stock_vol_pulse_action(
         event, quote, allow_pos_t=allow_pos_t, is_blocked=is_blocked
     )
